@@ -8,7 +8,7 @@
 """
 import json, math, random, time
 
-from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, QPoint, QRect, Signal, QEasingCurve
+from PySide6.QtCore import Qt, QEvent, QTimer, QRectF, QPointF, QPoint, QRect, Signal, QEasingCurve
 from PySide6.QtGui import (QPainter, QColor, QPen, QPainterPath, QRadialGradient, QLinearGradient, QFont,
                            QFontMetrics, QBrush, QGuiApplication, QCursor)
 from PySide6.QtWidgets import QWidget
@@ -369,6 +369,10 @@ class GameCard(ui.Pinnable, Card):
     def __init__(self, cat, cw=None, ch=None):
         self.CW, self.CH = cw or self.CW, ch or self.CH
         super().__init__(self.CW, self.CH, popup=False)
+        self.game_scale = 1.0
+        self._zoom_drag = None
+        self.game_rect = QRectF(self.card)
+        self.setToolTip(_tr("Потяните за край или нажмите Ctrl и прокрутите колёсико"))
         self.cat = cat
         self.pin_setup("pin_game", False)       # 2.25.1: игру можно отцепить или закрепить над Тимошей
         self.sfx = cat.games_sfx
@@ -392,10 +396,90 @@ class GameCard(ui.Pinnable, Card):
         self.setMouseTracking(True)
 
     def _place_buttons(self):
-        c = QRectF(12, 8, self.CW, self.CH)
+        c = self.card
         self.b_close.move(int(c.right() - 42), int(c.y() + 14))
         self.b_back.move(int(c.x() + 14), int(c.y() + 14))
         self.again.move(int(c.right() - 20 - 150), int(c.bottom() - 54))
+
+    def wheelEvent(self, e):
+        if not e.modifiers() & Qt.ControlModifier or not e.angleDelta().y():
+            return super().wheelEvent(e)
+        self._zoom(self.game_scale + 0.1 * e.angleDelta().y() / 120)
+        e.accept()
+
+    def _zoom(self, requested, drag=None):
+        area = self.screen().availableGeometry()
+        limit = min(2.0, (area.width() - 24) / self.CW,
+                    (area.height() - 24 - self.ARROW) / self.CH)
+        scale = min(limit, max(0.75, requested))
+        if scale != self.game_scale:
+            self.game_scale = scale
+            w, h = round(self.CW * scale), round(self.CH * scale)
+            self.card = QRectF(12, 8, w, h)
+            width, height = w + 24, h + 24 + self.ARROW
+            if drag is None:
+                ui.set_geo_keep_bottom(self, width, height)
+                self.move(self._pn_fit(self.pos()))
+            else:
+                edges, start = drag
+                x = start.right() - width + 1 if "l" in edges else start.x()
+                y = start.bottom() - height + 1 if "t" in edges else start.y()
+                self.setMinimumSize(0, 0)
+                self.setMaximumSize(16777215, 16777215)
+                self.setGeometry(x, y, width, height)
+            self._place_buttons()
+            self.update()
+
+    def _zoom_edges(self, pos):
+        c = self.card
+        if not c.adjusted(-7, -7, 7, 7).contains(pos):
+            return ""
+        horizontal = "l" if abs(pos.x() - c.left()) <= 7 else "r" if abs(pos.x() - c.right()) <= 7 else ""
+        vertical = "t" if abs(pos.y() - c.top()) <= 7 else "b" if abs(pos.y() - c.bottom()) <= 7 else ""
+        return horizontal + vertical
+
+    def _update_zoom_cursor(self, pos):
+        edges = self._zoom_edges(pos)
+        if edges:
+            self.setCursor(ui.MusicPanel._edge_cursor(edges))
+        elif getattr(self, "_edge_hover", False):
+            self.unsetCursor()
+        self._edge_hover = bool(edges)
+
+    def event(self, e):
+        kind = e.type()
+        if kind == QEvent.MouseButtonPress and e.button() == Qt.LeftButton:
+            edges = self._zoom_edges(e.position())
+            if edges:
+                self._zoom_drag = (edges, e.globalPosition(), self.game_scale, self.geometry())
+                self.setCursor(ui.MusicPanel._edge_cursor(edges))
+                self._edge_hover = True
+                return True
+        if getattr(self, "_zoom_drag", None) and (kind == QEvent.MouseMove or
+                                                   (kind == QEvent.MouseButtonRelease and e.button() == Qt.LeftButton)):
+            edges, origin, scale, start = self._zoom_drag
+            delta = e.globalPosition() - origin
+            dx = delta.x() if "r" in edges else -delta.x() if "l" in edges else 0.0
+            dy = delta.y() if "b" in edges else -delta.y() if "t" in edges else 0.0
+            change = dx / self.CW if abs(dx / self.CW) >= abs(dy / self.CH) else dy / self.CH
+            self._zoom(scale + change, (edges, start))
+            if kind == QEvent.MouseButtonRelease:
+                self._zoom_drag = None
+                self.setFixedSize(self.size())
+                self.move(self._pn_fit(self.pos()))
+                self._update_zoom_cursor(self.mapFromGlobal(e.globalPosition().toPoint()))
+            return True
+        result = super().event(e)
+        if kind == QEvent.MouseMove and not e.buttons():
+            self._update_zoom_cursor(e.position())
+        elif kind == QEvent.Leave and getattr(self, "_edge_hover", False):
+            self._edge_hover = False
+            self.unsetCursor()
+        return result
+
+    def game_position(self, pos):
+        origin = self.game_rect.topLeft()
+        return origin + (pos - origin) / self.game_scale
 
     def _to_menu(self):
         cat = self.cat
@@ -440,7 +524,7 @@ class GameCard(ui.Pinnable, Card):
 
     def pin_active(self, pos):
         """Поле игры — активная зона: за него окно не тянется (тянется за любое другое свободное место)."""
-        return any(r.adjusted(-6, -6, 6, 6).contains(pos) for r in self.play_rects())
+        return any(r.adjusted(-6, -6, 6, 6).contains(self.game_position(pos)) for r in self.play_rects())
 
     def play_rects(self):
         return []
@@ -486,7 +570,11 @@ class GameCard(ui.Pinnable, Card):
     # ---------- рисование ----------
     def paint_content(self, p):
         p.setRenderHint(QPainter.Antialiasing)
-        c = self.card
+        c = self.game_rect
+        p.save()
+        p.translate(c.topLeft())
+        p.scale(self.game_scale, self.game_scale)
+        p.translate(-c.topLeft())
         pal = palette()
         p.setFont(self.f_title)
         p.setPen(ui.INK)
@@ -499,6 +587,7 @@ class GameCard(ui.Pinnable, Card):
             txt = ("> " if pal["neon"] else "") + self.status
             p.drawText(QRectF(c.x() + 22, c.bottom() - 54, c.width() - 210, 38), Qt.AlignVCenter | Qt.AlignLeft,
                        QFontMetrics(self.f_status).elidedText(txt, Qt.ElideRight, int(c.width() - 212)))
+        p.restore()
 
     def paint_score(self, p, c, pal):
         a, b = self.score()
@@ -525,7 +614,7 @@ class TicTacToe(GameCard):
         self.busy = False
 
     def _grid(self):
-        c = self.card
+        c = self.game_rect
         s = self.CELL * 3 + self.GAP * 2
         return QRectF(c.center().x() - s / 2, c.y() + 76, s, s)
 
@@ -564,7 +653,7 @@ class TicTacToe(GameCard):
         if self.over or self.busy or e.button() != Qt.LeftButton:
             return
         for i in range(9):
-            if self._cell(i).contains(e.position()) and not self.b[i]:
+            if self._cell(i).contains(self.game_position(e.position())) and not self.b[i]:
                 self._put(i, "x")
                 if not self._check():
                     self.busy = True
@@ -574,7 +663,7 @@ class TicTacToe(GameCard):
                 return
 
     def mouseMoveEvent(self, e):
-        free = not (self.over or self.busy) and any(self._cell(i).contains(e.position()) and not self.b[i] for i in range(9))
+        free = not (self.over or self.busy) and any(self._cell(i).contains(self.game_position(e.position())) and not self.b[i] for i in range(9))
         self.setCursor(Qt.PointingHandCursor if free else Qt.ArrowCursor)
 
     def _put(self, i, who):
@@ -883,7 +972,7 @@ class Checkers(GameCard):
         return bool(self.fading) or (self.sel is not None and not self.over)      # тают сбитые / пульсируют подсказки
 
     def _board(self):
-        c = self.card
+        c = self.game_rect
         s = self.SQ * 8
         return QRectF(c.center().x() - s / 2, c.y() + 74, s, s)
 
@@ -922,7 +1011,7 @@ class Checkers(GameCard):
         return [m for m in self.legal if m[0][0] == (r, c)]
 
     def mouseMoveEvent(self, e):
-        at = self._at(e.position())
+        at = self._at(self.game_position(e.position()))
         ok = False
         if at and not (self.over or self.busy or self.moving):
             r, c = at
@@ -933,7 +1022,7 @@ class Checkers(GameCard):
     def mouseReleaseEvent(self, e):
         if self.over or self.busy or self.moving or e.button() != Qt.LeftButton:
             return
-        at = self._at(e.position())
+        at = self._at(self.game_position(e.position()))
         if at is None:
             return
         r, c = at
@@ -1300,7 +1389,7 @@ class Battleship(GameCard):
         self.b_go.move(int(c.right() - 20 - 150), int(c.bottom() - 54))
 
     def _grid(self, who):
-        c = self.card
+        c = self.game_rect
         s = self.C * 10
         gap = 34
         x = c.center().x() - s - gap / 2 if who == "me" else c.center().x() + gap / 2
@@ -1426,7 +1515,7 @@ class Battleship(GameCard):
     def mousePressEvent(self, e):
         if self.phase != "place" or self.over:
             return super().mousePressEvent(e)
-        pos = e.position()
+        pos = self.game_position(e.position())
         if self.grab is not None:
             if e.button() == Qt.RightButton:
                 self._flip_grab()
@@ -1453,7 +1542,7 @@ class Battleship(GameCard):
 
     def mouseMoveEvent(self, e):
         if self.phase == "place":
-            pos = e.position()
+            pos = self.game_position(e.position())
             g = self.grab
             if g is not None:
                 g["pos"] = QPointF(pos)
@@ -1472,7 +1561,7 @@ class Battleship(GameCard):
                 self.update()
             self.setCursor(Qt.OpenHandCursor if idx is not None else Qt.ArrowCursor)
             return
-        at = self._at(e.position())
+        at = self._at(self.game_position(e.position()))
         if at is not None and (at in self.my_shots or self.busy or self.over):
             at = None
         if at != self.aim:
@@ -1505,7 +1594,7 @@ class Battleship(GameCard):
                     self.start_anim("home", 0.32, (idx, QPointF(g["pos"].x() - g["px"], g["pos"].y() - g["py"]),
                                                    g["n_shape"][3]))
             else:
-                at = self._at(e.position(), "me")
+                at = self._at(self.game_position(e.position()), "me")
                 if at is not None and self._ship_idx(at) == idx:
                     self._rotate(idx, at)
             self.ghost = None
@@ -1514,7 +1603,7 @@ class Battleship(GameCard):
             return
         if self.over or self.busy or e.button() != Qt.LeftButton:
             return
-        at = self._at(e.position())
+        at = self._at(self.game_position(e.position()))
         if at is None or at in self.my_shots:
             return
         ship = self._ship_at(self.cat_ships, at)

@@ -469,34 +469,52 @@ def set_geo_keep_bottom(win, w, h):
 
 
 def smooth_card_h(win, cw, h, ms=260, step=None):
-    """2.24: плавно меняем высоту карточки окна (низ на месте). step() — что пересчитать на каждом кадре."""
+    """Меняем карточку внутри прозрачной поверхности, сохраняя положение её низа."""
     extra = 24 + win.ARROW
     an = win.__dict__.get("_ch_anim")
     if an is not None:
         an.stop()
-    cur = win.height() - extra
-    if not win.isVisible() or abs(h - cur) <= 2:
-        win.card = QRectF(12, 8, cw, h)
-        set_geo_keep_bottom(win, cw + 24, h + extra)
-        if step:
-            step()
+    cur = int(win.card.height())
+    win._ch_cw, win._ch_step = cw, step
+    reserve = getattr(win, "RESERVED_CARD_H", 0)
+
+    def layout(hh):
+        top = win.height() - hh - extra + 8
+        shift = top - int(win.card.y())
+        win.card = QRectF(12, top, win._ch_cw, hh)
+        if win._ch_step:
+            win._ch_step()
+        elif shift:
+            for child in win.findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
+                if not child.isWindow():
+                    child.move(child.x(), child.y() + shift)
+        win.update()
+
+    if not win.isVisible() or ms == 0 or abs(h - cur) <= 2:
+        set_geo_keep_bottom(win, cw + 24, max(h, reserve) + extra)
+        layout(h)
         return
     if an is None:
         an = win._ch_anim = QVariantAnimation(win)
-        an.setEasingCurve(QEasingCurve.OutCubic)
+        an.setEasingCurve(QEasingCurve.InOutCubic)
+        an.valueChanged.connect(layout)
 
-        def _go(v):
-            hh = int(round(v))
-            win.card = QRectF(12, 8, win._ch_cw, hh)
-            set_geo_keep_bottom(win, win._ch_cw + 24, hh + 24 + win.ARROW)
-            if win._ch_step:
-                win._ch_step()
-            win.update()
-        an.valueChanged.connect(_go)
-    win._ch_cw, win._ch_step = cw, step
+        def compact():
+            if getattr(win, "RESERVED_CARD_H", 0):
+                return
+            hh = int(win.card.height())
+            set_geo_keep_bottom(win, win._ch_cw + 24, hh + extra)
+            layout(hh)
+        an.finished.connect(compact)
+    if h + extra > win.height():
+        set_geo_keep_bottom(win, cw + 24, h + extra)
+        layout(cur)
+    an.blockSignals(True)
     an.setDuration(ms)
-    an.setStartValue(float(cur))
-    an.setEndValue(float(h))
+    an.setStartValue(cur)
+    an.setEndValue(h)
+    an.setCurrentTime(0)
+    an.blockSignals(False)
     an.start()
 
 
@@ -579,6 +597,11 @@ class Card(FloatWindow):
         pos, self.arrow = place_above(self, cat, self.width(), self.height())
         self._tail_snap(cat, pos)
         self.float_in(pos)
+
+    def anchored_position(self, cat):
+        h = int(self.card.height()) + 24 + self.ARROW if getattr(self, "RESERVED_CARD_H", 0) else self.height()
+        pos, arrow = place_above(self, cat, self.width(), h)
+        return pos - QPoint(0, self.height() - h), arrow
 
     # ---------- хвостик к Тимоше ----------
     def _tail_goal_for(self, cat, pos):
@@ -798,7 +821,7 @@ class Pinnable:
             if focus is not None:
                 focus.setFocus()
             return
-        pos, self.arrow = place_above(self, cat, self.width(), self.height())
+        pos, self.arrow = self.anchored_position(cat)
         self._tail_snap(cat, pos)
         if self.free and not self.docked and self.free_pos is not None:
             pos = self._pn_fit(self.free_pos)
@@ -817,7 +840,7 @@ class Pinnable:
         if self.anim is not None and self.anim.state() == QAbstractAnimation.Running:
             self.anim.stop()
             self.setWindowOpacity(1.0)
-        home, self.arrow = place_above(self, cat, self.width(), self.height())
+        home, self.arrow = self.anchored_position(cat)
         if home != self.pos():
             self.move(home)
         self.tail_follow(cat)
@@ -829,7 +852,7 @@ class Pinnable:
                       max(a.top(), min(pt.y(), a.bottom() - self.height())))
 
     def _pn_glide_home(self, ms=380):
-        home, self.arrow = place_above(self, self.cat, self.width(), self.height())
+        home, self.arrow = self.anchored_position(self.cat)
         self._tail_goal = Card._tail_goal_for(self, self.cat, home)
         self.tail_timer.start(16)
         self._animate(self.pos(), home, self.windowOpacity(), 1.0, ms, QEasingCurve.OutCubic)
@@ -1813,6 +1836,7 @@ class CloudMenu(FloatWindow):
         self.near = {}                    # 0..1 — насколько близко курсор к значку облачка (плавно)
         self.last = time.time()
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self._frame)
         self.lab = font(13, QFont.DemiBold)
         self.custom = {}                  # свои места облачков {имя: (x, y)} — из настроек
@@ -2027,7 +2051,11 @@ class CloudMenu(FloatWindow):
                 tgt = self._target_chip()
                 cur = self.near.get("weather", 0.0)
                 k = min(1.0, dt / (0.09 if tgt > cur else 0.22))
-                self.near["weather"] = cur + (tgt - cur) * k
+                nv = cur + (tgt - cur) * k
+                if abs(nv - tgt) < 0.002:
+                    nv = tgt
+                self.near["weather"] = nv
+                moving = moving or nv != cur
             self.update()                                    # иконка погоды и гирлянда живые — рисуем, пока окно открыто
             if self.timer.interval() != 33 and not moving:
                 self.timer.start(33)
@@ -2048,6 +2076,8 @@ class CloudMenu(FloatWindow):
     def _wake(self):
         if not self.timer.isActive():
             self.last = time.time()
+            self.timer.start(16)
+        elif self.timer.interval() != 16:
             self.timer.start(16)
 
     def _hit(self, pos):
@@ -2557,6 +2587,10 @@ class NumWheel(Glowing, QWidget):
         self.setMouseTracking(True)
         self.offset = 0.0                   # сдвиг барабана в строках (анимируется к 0)
         self.acc = 0                        # накопленный поворот колёсика
+        self.scroll_end = QTimer(self)
+        self.scroll_end.setSingleShot(True)
+        self.scroll_end.setInterval(120)
+        self.scroll_end.timeout.connect(self._settle_scroll)
         self.anim = QVariantAnimation(self)
         self.anim.setEasingCurve(QEasingCurve.OutCubic)
         self.anim.valueChanged.connect(self._set_off)
@@ -2598,6 +2632,9 @@ class NumWheel(Glowing, QWidget):
 
     def mouseReleaseEvent(self, e):
         z = self._zone(e.position().y())
+        if e.button() != Qt.LeftButton:
+            return
+        self._settle_scroll()
         if z == "up":
             self.step.emit(-1)
         elif z == "down":
@@ -2606,12 +2643,20 @@ class NumWheel(Glowing, QWidget):
             self.pick.emit()
 
     def wheelEvent(self, e):
-        self.acc += e.angleDelta().y()
+        pixels = e.pixelDelta().y()
+        self.acc += pixels * 120 / self.row if pixels else e.angleDelta().y()
         while abs(self.acc) >= 120:          # один «щелчок» колёсика — одно значение
             d = -1 if self.acc > 0 else 1
             self.acc -= 120 if self.acc > 0 else -120
             self.step.emit(d)
+        self.scroll_end.start()
+        self.update()
         e.accept()
+
+    def _settle_scroll(self):
+        offset, self.acc = self.acc / 120, 0
+        if offset:
+            self.roll(offset)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -2629,7 +2674,7 @@ class NumWheel(Glowing, QWidget):
         p.setClipPath(clip)
         cy = box.center().y()
         for k in range(-2, 3):
-            y = cy + (k + self.offset) * self.row
+            y = cy + (k + self.offset + self.acc / 120) * self.row
             dist = min(1.0, abs(y - cy) / (self.row * 1.4))
             t = self.text if k == 0 else self.neighbor(k)
             if not t:
@@ -2873,6 +2918,7 @@ class ReminderPanel(Pinnable, Card):
     ниже — «Активные» и выполненные за сутки."""
     CW = 380
     MAX_ROWS = 5
+    RESERVED_CARD_H = 556 + 30 + MAX_ROWS * 52 + 22 + 8
     IN_MAX = 72 * 60 + 59                      # «через» — до 72 ч 59 мин
 
     def __init__(self, cat):
@@ -2917,6 +2963,7 @@ class ReminderPanel(Pinnable, Card):
             wdg.step.connect(lambda s, k=k: self._wheel(k, s))
             wdg.pick.connect(lambda k=k: self._open_pick(k))
         self.picker = PickerPopup()
+        self.picker.setParent(self, self.picker.windowFlags())
         self.picker.picked.connect(self._picked)
         self.go = PillButton(_tr("Напомнить"), "bell", parent=self, primary=True)
         self.go.clicked.connect(self.create)
@@ -3089,8 +3136,30 @@ class ReminderPanel(Pinnable, Card):
         self.go.update()
 
     def _mode(self, i):
+        if i == self.mode:
+            return
         self.mode = i
         self._layout()
+        an = self.__dict__.get("_ch_anim")
+        if an is not None and an.state() == QAbstractAnimation.Running:
+            if not getattr(self, "_mode_switch", False):
+                an.finished.connect(self._finish_mode_switch)
+            self._mode_switch = True
+            for widget in (*self.wi.values(), *self.w.values(), self.go, *self.rows):
+                widget.hide()
+        elif getattr(self, "_mode_switch", False):
+            self._finish_mode_switch()
+
+    def _finish_mode_switch(self):
+        self._ch_anim.finished.disconnect(self._finish_mode_switch)
+        self._mode_switch = False
+        for wheel in self.wi.values():
+            wheel.setVisible(self.mode == 0)
+        for wheel in self.w.values():
+            wheel.setVisible(self.mode != 0)
+        for widget in (self.go, *self.rows):
+            widget.show()
+        self.update()
 
     # ---------- раскладка ----------
     def _layout(self):
@@ -3102,7 +3171,7 @@ class ReminderPanel(Pinnable, Card):
         list_h = (30 + len(rows) * 52 + (22 if more else 0)) if rows else 34
         h = int(top + list_h + 8)
         smooth_card_h(self, self.CW, h)                 # 2.24: «через / ко времени» — окно меняется плавно
-        c = QRectF(12, 8, self.CW, h)
+        c = QRectF(12, self.card.y(), self.CW, h)
         cx = c.center().x()
         self.b_close.move(int(c.right() - 42), int(c.y() + 15))
         self.field = QRectF(c.x() + 18, c.y() + 62, c.width() - 36, 42)
@@ -3134,6 +3203,7 @@ class ReminderPanel(Pinnable, Card):
             self.go.setGeometry(int(c.x() + 18), int(c.y() + 494), int(c.width() - 36), 42)
             self._sync_wheels()
         for r in self.rows:
+            r.hide()
             r.deleteLater()
         self.rows = []
         y = c.y() + top + 28
@@ -3288,10 +3358,12 @@ class ReminderPanel(Pinnable, Card):
         p.setFont(self.f_title)
         p.setPen(INK)
         p.drawText(QRectF(pc.x() + 27, c.y() + 16, 260, 32), Qt.AlignVCenter, _tr("Напомнить"))
-        f = self.field
+        f = QRectF(c.x() + 18, c.y() + 62, c.width() - 36, 42)
         p.setPen(QPen(PINK, 1.5))
         p.setBrush(T.field)
         p.drawRoundedRect(f, 21, 21)
+        if getattr(self, "_mode_switch", False):
+            return
         p.setFont(self.f_lab)
         hw, mw = (self.wi["ih"], self.wi["im"]) if self.mode == 0 else (self.w["h"], self.w["m"])
         p.setFont(self.f_lab)
@@ -3629,6 +3701,7 @@ class PillMenu(QWidget):
         self.eff = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self.eff)
         self.anim = QPropertyAnimation(self.eff, b"opacity", self)
+        self.anim.finished.connect(self._done)
         self.hide()
 
     ROW = 32
@@ -3656,25 +3729,17 @@ class PillMenu(QWidget):
         self.anim.start()
 
     def fade(self):
-        if not self.isVisible():
+        if not self.isVisible() or (self.anim.state() == QPropertyAnimation.Running
+                                    and self.anim.endValue() == 0.0):
             return
         self.anim.stop()
         self.anim.setDuration(200)
         self.anim.setStartValue(self.eff.opacity())
         self.anim.setEndValue(0.0)
-        try:
-            self.anim.finished.disconnect()
-        except (RuntimeError, TypeError):
-            pass
-        self.anim.finished.connect(self._done)
         self.anim.start()
 
     def _done(self):
-        try:
-            self.anim.finished.disconnect()
-        except (RuntimeError, TypeError):
-            pass
-        if self.eff.opacity() < 0.05:
+        if self.anim.endValue() == 0.0:
             self.hide()
 
     def _row_at(self, y):
@@ -3708,6 +3773,8 @@ class PillMenu(QWidget):
         self.update()
 
     def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
         i = self._row_at(e.position().y())
         if i >= 0 and self.items[i][0].startswith("~"):     # ползунок: двигается сразу, меню не закрывается
             self._sl = i
@@ -3727,6 +3794,11 @@ class PillMenu(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, e):
+        if e.button() == Qt.RightButton:
+            self.fade()
+            return
+        if e.button() != Qt.LeftButton:
+            return
         if self.__dict__.get("_sl") is not None:
             self._sl = None
             return
@@ -3882,6 +3954,14 @@ class MusicPanel(Card):
         self.bar_timer.timeout.connect(self._bar_step)
         self.out_timer = QTimer(self)       # клик мимо — закрыться (сами, без Qt.Popup)
         self.out_timer.timeout.connect(self._outside_poll)
+        self._res_timer = QTimer(self)
+        self._res_timer.setSingleShot(True)
+        self._res_timer.setInterval(16)
+        self._res_timer.timeout.connect(self._res_step)
+        self._rs_goal = None
+        self._rs_surface = None
+        self._list_surface = False
+        self._rs_velocity = (0.0, 0.0)
         self.b_mix = IconButton("dice", 26, self, bg=SOFT, fg=MUTED, icon_size=15, stroke=2.0)
         self.b_mix.setToolTip(_tr("Перемешать весь плейлист и включить первый"))
         self.b_mix.clicked.connect(self._shuffle_all)
@@ -3900,6 +3980,8 @@ class MusicPanel(Card):
         self.amb_bolt = (0.0, [])
         self.pill = PillMenu(self)
         self.pill.picked.connect(self._pill_pick)
+        self.pill_watch = QTimer(self)
+        self.pill_watch.timeout.connect(self._poll_pill_click)
         self.b_prev = IconButton("prev", 46, self, icon_size=22)
         self.b_play = IconButton("pause", 62, self, bg=PINK, fg=T.on_accent, hover_bg=PINK_D,
                                  icon_size=26, glow=True)
@@ -3943,6 +4025,7 @@ class MusicPanel(Card):
         self.grow.setDuration(320)
         self.grow.setEasingCurve(QEasingCurve.OutCubic)
         self.grow.valueChanged.connect(self._grow_step)
+        self.grow.finished.connect(self._finish_list_resize)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -4077,6 +4160,7 @@ class MusicPanel(Card):
             self.grow.stop()
             self.list_h = 0.0
             self._apply_height()
+            self._finish_list_resize()
         elif (was == "services") != (mode == "services"):
             self._apply_height()                   # 2.22: у «Сервисов» своя высота — пересчитываем карточку
         self._relayout()
@@ -4185,6 +4269,10 @@ class MusicPanel(Card):
         self._moving = False
         self._wdrag = None
         self._rs = None
+        self._rs_goal = None
+        self._res_timer.stop()
+        self.grow.stop()
+        self._compact_resize_surface()
         self.pill.hide()
         self.dragging = None
 
@@ -4320,15 +4408,29 @@ class MusicPanel(Card):
 
     # ---------- плейлист ----------
     def toggle_list(self):
+        if self._rs_surface is not None and not self._list_surface:
+            self._end_resize(exact=True)
         if not self.list_open and self.mode != "local":
             self.set_mode("local")
         self.list_open = not self.list_open
         self._fill_list()
         self.grow.stop()
+        if self.isVisible() and not self.bar_side:
+            h = int(self.BASE + max(self.list_h, self.list_full)) + 24 + self.ARROW
+            if h > self.height():
+                self._reserve_resize_surface(QRect(self.x(), self.y() + self.height() - h, self.width(), h))
+            if self._rs_surface is None:
+                self._rs_surface = self.geometry()
+            self._list_surface = True
+            self._apply_height()
         self.grow.setStartValue(float(self.list_h))
         self.grow.setEndValue(float(self.list_full if self.list_open else 0))
         self.grow.start()
         self.hide_at = time.time() + 30
+
+    def _finish_list_resize(self):
+        if self._list_surface:
+            self._compact_resize_surface()
 
     def _grow_step(self, v):
         self.list_h = v
@@ -4343,8 +4445,12 @@ class MusicPanel(Card):
         if self.mode == "services":
             self.sview.setFixedWidth(int(self.cw - 36))
             h = 64 + self.sview.need_h() + 8
-        self.card = QRectF(12, 8, self.cw, h)
-        set_geo_keep_bottom(self, int(self.cw) + 24, h + 24 + self.ARROW)
+        total_h = h + 24 + self.ARROW
+        if self._list_surface and total_h <= self.height():
+            self.card = QRectF(12, self.height() - total_h + 8, self.cw, h)
+        else:
+            self.card = QRectF(12, 8, self.cw, h)
+            set_geo_keep_bottom(self, int(self.cw) + 24, total_h)
         self._relayout()
         self.update()
 
@@ -4416,7 +4522,9 @@ class MusicPanel(Card):
         if svc:
             for wdg in (self.b_list, self.b_folder, self.b_repeat, self.b_shuffle, self.eq, self.listw, self.b_mix):
                 wdg.hide()
-            self.sview.setGeometry(int(c.x() + 18), int(c.y() + 60), int(c.width() - 36), self.sview.need_h())
+            pad = self.sview.TOP_PAD
+            self.sview.setGeometry(int(c.x() + 18), int(c.y() + 60 - pad),
+                                   int(c.width() - 36), self.sview.need_h() + pad)
             self.sview.show()
             return
         self.sview.hide()
@@ -4474,7 +4582,11 @@ class MusicPanel(Card):
         on_bar = self.mode != "services" and b.contains(e.position()) and self._can_seek() and not self.ambient
         edges = self._edges_at(e.position()) if e.button() == Qt.LeftButton else ""
         if edges:                                    # тянем край отцепленного плеера — меняем размер
-            self._rs = (edges, e.globalPosition().toPoint(), self.cw, self.list_full, self.geometry(), self.list_open)
+            if self._rs_surface is not None:
+                self._end_resize(exact=True)
+            self.grow.stop()
+            self._rs = (edges, e.globalPosition().toPoint(), self.cw, self.list_h, self.geometry())
+            self._rs_velocity = (0.0, 0.0)
             return
         if self.bar_side and e.button() == Qt.LeftButton and self.bar_h > 0.5 and self._handle_rect().contains(e.position()):
             self._hdrag = (e.globalPosition().toPoint(), False)    # ручка: нажать — выедет, потянуть — выезжает за мышкой
@@ -4619,6 +4731,7 @@ class MusicPanel(Card):
                 self.cat.save_player_bar(self.bar_side, self.__dict__.get("bar_cxT") or self.bar_cx, self.bar_wT)
             return
         if self._rs is not None:
+            self._resize_to(e.globalPosition().toPoint())
             self._end_resize()
             return
         if self._wdrag is not None:
@@ -4873,8 +4986,8 @@ class MusicPanel(Card):
         return Qt.ArrowCursor
 
     def _resize_to(self, gpos):
-        """Тянем край: цель меняется сразу, а сам плеер мягко доезжает до неё (как плитки сервисов)."""
-        edges, start, w0, l0, g0, open0 = self._rs
+        """На ближайшем кадре применяем последнюю позицию мыши."""
+        edges, start, w0, l0, g0 = self._rs
         dx, dy = gpos.x() - start.x(), gpos.y() - start.y()
         w = w0
         if "r" in edges:
@@ -4882,57 +4995,48 @@ class MusicPanel(Card):
         elif "l" in edges:
             w = w0 - dx
         w = max(self.MIN_W, min(self.MAX_W, int(w)))
-        lst = l0
         grow = dy if "b" in edges else (-dy if "t" in edges else 0)
-        want_open = self.list_open
-        if grow:
-            if not open0:
-                want_open = grow > 40            # тянешь вниз закрытый плеер — раскрывается плейлист
-                lst = max(self.MIN_LIST, min(self.MAX_LIST, int(grow - 40 + self.MIN_LIST))) if want_open else l0
-            else:
-                lst = int(l0 + grow)
-                want_open = lst > self.MIN_LIST - 60
-                lst = max(self.MIN_LIST, min(self.MAX_LIST, lst))
-        self._rs_goal = (float(w), float(lst), want_open, edges, g0)
-        if not self.__dict__.get("_res_timer"):
-            self._res_timer = QTimer(self)
-            self._res_timer.timeout.connect(self._res_step)
-            self._res_v = [0.0, 0.0]
-        self._res_t = time.time()
+        height = max(0.0, min(self.MAX_LIST, l0 + grow))
+        self._rs_goal = (w, height, edges, g0)
         if not self._res_timer.isActive():
-            self._res_timer.start(16)
+            self._rs_time = time.monotonic()
+            self._res_timer.start()
 
-    def _res_step(self):
-        goal = self.__dict__.get("_rs_goal")
+    def _res_step(self, exact=False):
+        goal = self._rs_goal
         if goal is None:
-            self._res_timer.stop()
             return
-        w, lst, want_open, edges, g0 = goal
-        now = time.time()
-        dt = min(0.033, max(0.001, now - self._res_t))
-        self._res_t = now
+        target_w, target_h, edges, g0 = goal
+
+        now = time.monotonic()
+        dt = max(0.001, min(0.033, now - self._rs_time))
+        self._rs_time = now
+        w, height = self.cw, self.list_h
+        vw, vh = self._rs_velocity
+        count = int(dt / 0.004) + 1
+        step = dt / count
+        for _ in range(count):
+            vw += ((target_w - w) * 620 - vw * 46) * step
+            vh += ((target_h - height) * 620 - vh * 46) * step
+            w += vw * step
+            height += vh * step
+        w = max(self.MIN_W, min(self.MAX_W, w))
+        height = max(0.0, min(self.MAX_LIST, height))
+        done = exact or (abs(w - target_w) < 0.5 and abs(height - target_h) < 0.5 and abs(vw) + abs(vh) < 6)
+        if done:
+            w, height = target_w, target_h
+            self._rs_goal = None
+            vw = vh = 0.0
+        else:
+            self._res_timer.start()
+        self._rs_velocity = (vw, vh)
+        want_open = height > 0
         if want_open != self.list_open:
             self.list_open = want_open
             if want_open and self.mode != "local" and not self.ambient:
                 self.set_mode("local")
             self._fill_list()
-        cw, lf = float(self.cw), float(self.list_full)
-        vw, vl = self._res_v
-        # 2.24: пружина туже и без перелёта — плеер идёт за мышкой без «вязкой» задержки
-        n = int(dt / 0.004) + 1                  # мелкие шаги — пружина не дрожит на тугих настройках
-        h_ = dt / n
-        for _ in range(n):
-            vw += ((w - cw) * 620 - vw * 46) * h_
-            vl += ((lst - lf) * 620 - vl * 46) * h_
-            cw += vw * h_
-            lf += vl * h_
-        done = self._rs is None and abs(w - cw) < 0.5 and abs(lst - lf) < 0.5 and abs(vw) + abs(vl) < 6
-        if done:
-            cw, lf, vw, vl = w, lst, 0.0, 0.0
-        self._res_v = [vw, vl]
-        self.cw, self.list_full = cw, max(self.MIN_LIST * 0.5, lf)
-        self.grow.stop()
-        self.list_h = self.list_full if self.list_open else 0.0
+        self.cw, self.list_h = w, height
         self._busy()
         # 2.24: размер и место — одним вызовом (раньше два шага за кадр: окно подёргивалось)
         h = int(self.BASE + self.list_h)
@@ -4942,20 +5046,43 @@ class MusicPanel(Card):
         W, H = int(self.cw) + 24, h + 24 + self.ARROW
         x = g0.x() + (g0.width() - W if "l" in edges else 0)
         y = g0.y() + (g0.height() - H if "t" in edges else 0)
-        self.card = QRectF(12, 8, self.cw, h)
-        self.setMinimumSize(0, 0)
-        self.setMaximumSize(16777215, 16777215)
-        self.setGeometry(int(x), int(y), W, H)
-        self.setFixedSize(W, H)
+        if self._rs_surface is None and (W != g0.width() or H != g0.height()):
+            sw = self.MAX_W + 24 if "l" in edges or "r" in edges else g0.width()
+            sh = int(self.BASE + self.MAX_LIST) + 24 + self.ARROW if "t" in edges or "b" in edges else g0.height()
+            if self.mode == "services":
+                sh = max(sh, self._area().height())
+            sx = g0.x() + (g0.width() - sw if "l" in edges else 0)
+            sy = g0.y() + (g0.height() - sh if "t" in edges else 0)
+            self._reserve_resize_surface(QRect(sx, sy, sw, sh))
+        self.card = QRectF(x - self.x() + 12, y - self.y() + 8, self.cw, h)
         self._relayout()
         self.update()
-        if done:
-            self._res_timer.stop()
-            self._rs_goal = None
-            self.free_pos = self.pos()
-            if self.cat is not None:
-                self.cat.save_player_size(self.cw, self.list_full)
-                self.cat.save_player_pos(self.pos(), self.docked)
+        if done and self._rs is None:
+            self._finish_resize()
+
+    def _reserve_resize_surface(self, rect):
+        self._rs_surface = rect
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16777215, 16777215)
+        self.setGeometry(rect)
+        self.setFixedSize(rect.size())
+
+    def _compact_resize_surface(self):
+        if self._rs_surface is None:
+            return
+        self._rs_surface = None
+        self._list_surface = False
+        x = self.x() + int(self.card.x()) - 12
+        y = self.y() + int(self.card.y()) - 8
+        w = int(self.card.width()) + 24
+        h = int(self.card.height()) + 24 + self.ARROW
+        self.card.moveTopLeft(QPointF(12, 8))
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16777215, 16777215)
+        self.setGeometry(x, y, w, h)
+        self.setFixedSize(w, h)
+        self._relayout()
+        self.update()
 
     # ---------- рыбки прячутся, пока окно меняет размер ----------
     def _busy(self):
@@ -5095,8 +5222,8 @@ class MusicPanel(Card):
         self.bar_timer.start(16)
 
     def _bar_kick(self):
-        self._bt = time.time()
         if not self.bar_timer.isActive():
+            self._bt = time.monotonic()
             self.bar_timer.start(16)
 
     @staticmethod
@@ -5105,14 +5232,19 @@ class MusicPanel(Card):
         return x + v * dt, v
 
     def _bar_step(self):
-        now = time.time()
-        dt = min(0.033, now - self._bt)
+        now = time.monotonic()
+        dt = min(0.033, max(0.0, now - self._bt))
         self._bt = now
         self.bar_k, self.bar_v = self._spring(self.bar_k, self.bar_v, self.bar_kT, 170, 19, dt)
-        self.bar_w, self.bar_wv = self._spring(self.bar_w, self.bar_wv, self.bar_wT, 230, 17, dt)
         cxT = self.__dict__.get("bar_cxT")
+        steps = int(dt / 0.004) + 1
+        for _ in range(steps):
+            self.bar_w, self.bar_wv = self._spring(self.bar_w, self.bar_wv, self.bar_wT, 740, 48, dt / steps)
+            if cxT is not None and self.bar_cx is not None:
+                self.bar_cx, self._bar_cxv = self._spring(
+                    self.bar_cx, self.__dict__.get("_bar_cxv", 0.0), cxT, 900, 54, dt / steps
+                )
         if cxT is not None and self.bar_cx is not None:      # челку двигают вдоль края — плывёт за мышкой
-            self.bar_cx, self._bar_cxv = self._spring(self.bar_cx, self.__dict__.get("_bar_cxv", 0.0), cxT, 520, 34, dt)
             if abs(self.bar_cx - cxT) < 0.3 and abs(self._bar_cxv) < 0.5:
                 self.bar_cx, self._bar_cxv = cxT, 0.0
         if self._hdrag is None and not (self._bdrag is not None and self.__dict__.get("_bdir") == "hide"):
@@ -5181,10 +5313,19 @@ class MusicPanel(Card):
                     max(60, int(lr(g0.width(), g1.width()))), max(60, int(lr(g0.height(), g1.height()))))
         self.card = QRectF(lr(in0.x(), in1.x()), lr(in0.y(), in1.y()), max(40.0, lr(in0.width(), in1.width())),
                            max(40.0, lr(in0.height(), in1.height())))
+        if self.bar_side and k == 1.0 and self.bar_kT == 1.0:
+            # У края перемещаем и растягиваем карточку внутри одной поверхности.
+            area = self.bar_area or self._area()
+            self.card.translate(win.x() - area.left(), 0)
+            win.setX(area.left())
+            win.setWidth(area.width())
         if self.size() != win.size():
             self._busy()
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(16777215, 16777215)
+            self.setGeometry(win)
             self.setFixedSize(win.size())
-        if self.pos() != win.topLeft():
+        elif self.pos() != win.topLeft():
             self.move(win.topLeft())
         self._bar_children()
         self.update()
@@ -5527,14 +5668,23 @@ class MusicPanel(Card):
             p.setBrush(col)
             p.drawRoundedRect(r, 16, 16)
 
-    def _end_resize(self):
-        self._rs = None                          # плеер ещё мягко доедет до размера — сохраним, когда встанет
+    def _end_resize(self, exact=False):
+        self._rs = None
         self.setCursor(Qt.ArrowCursor)
-        if not (self.__dict__.get("_res_timer") and self._res_timer.isActive()):
-            self.free_pos = self.pos()
-            if self.cat is not None:
-                self.cat.save_player_size(self.cw, self.list_full)
-                self.cat.save_player_pos(self.pos(), self.docked)
+        if exact and self._rs_goal is not None:
+            self._res_timer.stop()
+            self._res_step(exact=True)
+        elif self._rs_goal is None:
+            self._finish_resize()
+
+    def _finish_resize(self):
+        self._compact_resize_surface()
+        if self.list_h > 0:
+            self.list_full = max(self.MIN_LIST, self.list_h)
+        self.free_pos = self.pos()
+        if self.cat is not None:
+            self.cat.save_player_size(self.cw, self.list_full)
+            self.cat.save_player_pos(self.pos(), self.docked)
 
     def _shuffle_all(self):
         click_sfx()
@@ -5551,6 +5701,9 @@ class MusicPanel(Card):
         return not (self.ambient and self.amb_k > 0.5)       # в фоновом режиме вместо кубиков — светлячки
 
     def _open_pill(self, pos):
+        if self.pill.isVisible():
+            self.pill.fade()
+            return
         cat = self.cat
         cur = getattr(cat, "amb_eq", "bars") if cat is not None else "bars"
         if self.free:
@@ -5574,6 +5727,28 @@ class MusicPanel(Card):
         else:
             items = ([] if self.bar_side else [("hide", _tr("Скрыть плеер"), "eye_off", False)]) + modes
         self.pill.popup(pos, items)
+        if not self.pill_watch.isActive():
+            QGuiApplication.instance().installEventFilter(self)
+            self.pill_watch.start(20)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and self.pill.isVisible():
+            pos = self.mapFromGlobal(event.globalPosition().toPoint())
+            if not self.pill.geometry().contains(pos):
+                # ПКМ над плеером обработает mouseReleaseEvent, не открывая меню заново.
+                if event.button() != Qt.RightButton or not self.card.contains(QPointF(pos)):
+                    self.pill.fade()
+        return super().eventFilter(watched, event)
+
+    def _poll_pill_click(self):
+        if not self.pill.isVisible():
+            self.pill_watch.stop()
+            QGuiApplication.instance().removeEventFilter(self)
+            return
+        import winsys
+        pos = self.mapFromGlobal(QCursor.pos())
+        if not self.pill.geometry().contains(pos) and not self.card.contains(QPointF(pos)) and winsys.mouse_down():
+            self.pill.fade()
 
     def _pill_pick(self, key):
         if key == "unbar":
@@ -6323,6 +6498,7 @@ class TabBar(Glowing, QWidget):
 class ServicesView(QWidget):
     """Сетка плиток: клик — открыть, правый клик — меню, тянуть — поменять местами, «+» — добавить."""
     COLS, TILE, CELL_H = 4, 64, 96
+    TOP_PAD = 4  # запас над первым рядом для внешнего контура подсветки
 
     def __init__(self, panel):
         super().__init__(panel)
@@ -6411,12 +6587,12 @@ class ServicesView(QWidget):
 
     def _hint_rect(self):
         n = len(self._order())
-        y = ((n + 1 + self.COLS - 1) // self.COLS) * self.CELL_H
+        y = self.TOP_PAD + ((n + 1 + self.COLS - 1) // self.COLS) * self.CELL_H
         return QRectF(0, y, self.width(), 50 if getattr(self, "hint_open", False) else 28)
 
     def _cell(self, i):
         cw = self.cell_w()
-        return QRectF((i % self.COLS) * cw, (i // self.COLS) * self.CELL_H, cw, self.CELL_H)
+        return QRectF((i % self.COLS) * cw, self.TOP_PAD + (i // self.COLS) * self.CELL_H, cw, self.CELL_H)
 
     def _tile_rect(self, i):
         c = self._cell(i)
@@ -6738,7 +6914,7 @@ class ServicePicker(Card):
         keys = [k for k, v in S.CATALOG.items() if v[2] == key]
         h = 64 + 44 + (48 if key == "music" else 0) + (96 if key == "games" else 0) + len(keys) * 48 + 48 + 12 + 50 + 14
         smooth_card_h(self, self.CW, h)                 # 2.24: смена раздела — плавно, как в других окнах
-        c = QRectF(12, 8, self.CW, h)
+        c = QRectF(12, self.card.y(), self.CW, h)
         self.b_close.move(int(c.right() - 42), int(c.y() + 15))
         self.cats.move(int(c.x() + 18), int(c.y() + 62))
         y = c.y() + 104
@@ -7745,6 +7921,9 @@ class ChatPanel(Card):
         self.paw_hover = False
         self.paw_rv = Reveal(self, radius=40)       # лапка: плавная подсветка при наведении
         self.crv = Reveal(self, radius=170)         # мягкое свечение за курсором по всему чату
+        self._cursor_timer = QTimer(self)
+        self._cursor_timer.setInterval(20)
+        self._cursor_timer.timeout.connect(self._follow_chat_cursor)
         self.ab_anim = QVariantAnimation(self)
         self.ab_anim.setDuration(420)
         self.ab_anim.setEasingCurve(QEasingCurve.InOutCubic)
@@ -8175,6 +8354,26 @@ class ChatPanel(Card):
         super().hideEvent(e)
         self.voice.cancel()
         self.vtimer.stop()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._cursor_timer.start()
+
+    def _follow_chat_cursor(self):
+        if not self.isVisible():
+            self._cursor_timer.stop()
+            self._last_chat_cursor = None
+            self.crv.leave()
+            return
+        pos = self.mapFromGlobal(QCursor.pos())
+        tracked = pos if self.card.contains(QPointF(pos)) else None
+        if tracked == getattr(self, "_last_chat_cursor", None):
+            return
+        self._last_chat_cursor = tracked
+        if tracked is None:
+            self.crv.leave()
+        else:
+            self.crv.move(QPointF(tracked))
 
     # ---------- лапка и перетаскивание за шапку (на пружинке) ----------
     def mousePressEvent(self, e):
@@ -10456,24 +10655,33 @@ class SettingsPanel(Card):
 
     def _resize_page(self, animate=False):
         name = self.page
-        h = min(self._max_h(), 64 + self._content_h(name) + 18)
+        max_h = self._max_h()
+        h = min(max_h, 64 + self._content_h(name) + 18)
+        an = self.__dict__.get("_h_anim")
+        if an is not None:
+            an.stop()
         if animate and self.isVisible() and abs(h - self.card.height()) > 2:
-            an = self.__dict__.get("_h_anim")
             if an is None:
                 an = self._h_anim = QVariantAnimation(self)
                 an.setDuration(240)
-                an.setEasingCurve(QEasingCurve.OutCubic)
-                an.valueChanged.connect(lambda v: self._set_card_h(int(v)))
-            an.stop()
-            an.setStartValue(float(self.card.height()))
-            an.setEndValue(float(h))
+                an.setEasingCurve(QEasingCurve.InOutCubic)
+                an.valueChanged.connect(self._set_card_h)
+            start = int(self.card.height())
+            an.blockSignals(True)
+            an.setStartValue(start)
+            an.setEndValue(h)
+            an.setCurrentTime(0)
+            an.blockSignals(False)
             an.start()
             return
+        if not self.isVisible():
+            self.setFixedSize(self.CW + 24, max_h + 24 + self.ARROW)
         self._set_card_h(h)
 
     def _set_card_h(self, h):
-        self.card = QRectF(12, 8, self.CW, h)
-        set_geo_keep_bottom(self, self.CW + 24, h + 24 + self.ARROW)
+        # Меняем контур внутри прозрачного окна: Windows не пересоздаёт поверхность на каждом кадре.
+        top = self.height() - h - 24 - self.ARROW + 8
+        self.card = QRectF(12, top, self.CW, h)
         c = self.card
         self.scroll.setGeometry(int(c.x() + 22), int(c.y() + 62), int(c.width() - 36), int(c.height() - 72))
         self.b_close.move(int(c.right() - 40), int(c.y() + 14))
@@ -10507,7 +10715,7 @@ class SettingsPanel(Card):
             try:
                 eff.setOpacity(v)
                 self._title_k = v
-                self.update(0, 0, self.width(), 70)
+                self.update(0, int(self.card.y()), self.width(), 70)
             except RuntimeError:
                 pass
 
@@ -10580,6 +10788,7 @@ class SettingsPanel(Card):
             self._me_hint()
             self.forget_confirm.hide()
             self.forget_note.hide()
+        self._fade_page(self.pages.get(name))
         for n, w in self.pages.items():
             w.setVisible(n == name)
         self.b_back.setVisible(name != "home")
@@ -10588,7 +10797,6 @@ class SettingsPanel(Card):
             self._subtitles()
         self.scroll.verticalScrollBar().setValue(0)
         self._resize_page(animate=True)
-        self._fade_page(self.pages.get(name))
         if name == "key" and self.key_mode != "have":
             self.key_edit.setFocus()
 
@@ -10605,7 +10813,17 @@ class SettingsPanel(Card):
             self.back_to_games = False
         self.sync()
         self.show_page(page)
-        super().open_over(cat)
+        visible_height = int(self.card.height()) + 24 + self.ARROW
+        pos, self.arrow = place_above(self, cat, self.width(), visible_height)
+        pos -= QPoint(0, self.height() - visible_height)
+        self._tail_snap(cat, pos)
+        self.float_in(pos)
+
+    def mousePressEvent(self, e):
+        if e.position().y() < self.card.top() - 8:
+            self.float_out()
+            return
+        super().mousePressEvent(e)
 
     def sync_svc_btn(self):
         """2.26.6: «Кнопка в облачках» и первый вариант «Левого клика» всегда говорят одно и то же."""

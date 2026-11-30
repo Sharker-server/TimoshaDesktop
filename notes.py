@@ -299,7 +299,7 @@ class NotesPanel(ui.Pinnable, Card):
     TOP = 116                          # где начинается список (от верха карточки)
     GAP = 8
     PAD = 12
-    ITEM = 24                          # пункт в свёрнутой карточке
+    ITEM = 30                          # пункт в свёрнутой карточке
     D_ITEM = 32                        # пункт в раскрытой заметке
     PREVIEW = 2                        # строк текста в свёрнутой карточке
     PREV_ITEMS = 3                     # пунктов в свёрнутой карточке
@@ -315,6 +315,10 @@ class NotesPanel(ui.Pinnable, Card):
         self.f_small = font(11)
         self.f_hint = font(12)
         self.f_item = font(14)
+        self.f_txt_done = QFont(self.f_txt)
+        self.f_txt_done.setStrikeOut(True)
+        self.f_item_done = QFont(self.f_item)
+        self.f_item_done.setStrikeOut(True)
         self.fm = QFontMetrics(self.f_txt)
         self.fmb = QFontMetrics(self.f_bold)
         self.fmi = QFontMetrics(self.f_item)
@@ -521,7 +525,7 @@ class NotesPanel(ui.Pinnable, Card):
         if n["items"] is None:
             h += len(self._preview(n)) * 18
         else:                                              # список — целиком в карточке, как в 2.26
-            h += len(n["items"]) * self.ITEM + 24
+            h += (len(n["items"]) + 1) * self.ITEM
         return h + 6 + 15 + self.PAD - 2
 
     def relayout(self, snap=False):
@@ -663,7 +667,7 @@ class NotesPanel(ui.Pinnable, Card):
                 z.append(("check", QRectF(tx - 4, y, 24, self.ITEM), i))
                 z.append(("litem", QRectF(tx + 24, y, self.text_w() - 24, self.ITEM), i))
                 y += self.ITEM
-            z.append(("ladd", QRectF(tx, y, 120, 22), -1))
+            z.append(("ladd", QRectF(tx, y, self.text_w(), self.ITEM), -1))
         return z
 
     def hit(self, pos):
@@ -1581,27 +1585,26 @@ class NotesPanel(ui.Pinnable, Card):
                 if ck and ck[0] == n["id"] and ck[1] == i:
                     u = ease((time.time() - ck[2]) / 0.24)
                 hot = hover and self.hover[1] == "check" and self.hover[2] == i
-                self._paint_check(p, QRectF(tx, y + 4, 15, 15), it["done"], u, st, hot)
+                self._paint_check(p, QRectF(tx, y + (self.ITEM - 15) / 2, 15, 15), it["done"], u, st, hot)
                 if ed and ed[0] == "item" and ed[2] == i:          # этот пункт сейчас правится в поле
                     y += self.ITEM
                     continue
-                p.setFont(self.f_txt)
+                p.setFont(self.f_txt_done if it["done"] else self.f_txt)
                 col = QColor(ui.MUTED if it["done"] else ui.TEXT)
                 p.setPen(col)
                 tr_ = QRectF(tx + 24, y, tw - 24, self.ITEM)
                 txt = self.fm.elidedText(it["t"] or " ", Qt.ElideRight, int(tr_.width()))
                 p.drawText(tr_, Qt.AlignVCenter, txt)
-                if it["done"] and it["t"]:
-                    wv = self.fm.horizontalAdvance(txt)
-                    p.setPen(QPen(col, 1.2))
-                    p.drawLine(QPointF(tr_.x(), tr_.center().y()), QPointF(tr_.x() + wv, tr_.center().y()))
                 y += self.ITEM
             hot_add = hover and self.hover[1] == "ladd"                # «+ пункт» — добавить прямо здесь
             col = T.accent_d if hot_add else T.hint
-            draw_icon(p, "plus", QRectF(tx + 1, y + 4, 13, 13), col, 2.2)
+            p.setPen(QPen(col, 1.0))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(tx, y + 2, tw, self.ITEM - 4), 8, 8)
+            draw_icon(p, "plus", QRectF(tx + 5, y + (self.ITEM - 13) / 2, 13, 13), col, 2.2)
             p.setFont(self.f_hint)
             p.setPen(col)
-            p.drawText(QRectF(tx + 24, y, 120, 22), Qt.AlignVCenter, _tr("пункт"))
+            p.drawText(QRectF(tx + 24, y, tw - 24, self.ITEM), Qt.AlignVCenter, _tr("пункт"))
         p.setFont(self.f_small)
         p.setPen(T.hint)
         extra = ""
@@ -1711,15 +1714,11 @@ class NotesPanel(ui.Pinnable, Card):
                     self._paint_check(p, QRectF(r.x() + 4, r.y() + 3, 18, 18), it["done"], u, st, self.d_hover == ("check", i))
                 elif zk == "item" and i != self.d_item:
                     it = n["items"][i]
-                    p.setFont(self.f_item)
+                    p.setFont(self.f_item_done if it["done"] else self.f_item)
                     col = QColor(ui.MUTED if it["done"] else ui.INK)
                     p.setPen(col)
                     txt = self.fmi.elidedText(it["t"] or " ", Qt.ElideRight, int(r.width()))
                     p.drawText(r, Qt.AlignVCenter, txt)
-                    if it["done"] and it["t"]:
-                        wv = self.fmi.horizontalAdvance(txt)
-                        p.setPen(QPen(col, 1.3))
-                        p.drawLine(QPointF(r.x(), r.center().y()), QPointF(r.x() + wv, r.center().y()))
                 elif zk == "x" and (self.d_hover is not None and self.d_hover[1] == i and self.d_hover[0] in ("item", "x", "check")):
                     draw_icon(p, "close", QRectF(r.center().x() - 7, r.center().y() - 7, 14, 14),
                               T.accent_d if self.d_hover == ("x", i) else T.hint, 2.1)

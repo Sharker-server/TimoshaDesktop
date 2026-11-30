@@ -371,17 +371,23 @@ def snowflakes(p, r, t, count, alpha=1.0, color=(255, 255, 255), seed=0, speed=1
         return
     p.save()
     p.setPen(Qt.NoPen)
-    h = r.height() + 16
+    tile_w, tile_h = 420, 440
     for i in range(count):
         k = (i * 0.6180339 + seed * 0.37) % 1.0
         size = 1.2 + (i * 7 % 5) * 0.45
         v = (14 + size * 9) * speed
-        yy = (t * v + k * h * 3.1) % h - 8
-        xx = r.x() + ((k * 1.7 + i * 0.137) % 1.0) * r.width() + 6 * math.sin(t * 0.9 + i)
+        yy = (t * v + k * tile_h * 3.1) % tile_h
+        xx = ((k * 1.7 + i * 0.137) % 1.0 * tile_w + 6 * math.sin(t * 0.9 + i)) % tile_w
         a = alpha * (0.45 + 0.12 * size)
         c = QColor(*color); c.setAlphaF(max(0.0, min(1.0, a)))
         p.setBrush(c)
-        p.drawEllipse(QPointF(xx, r.y() + yy), size, size)
+        first_x = math.ceil((r.left() - size - xx) / tile_w)
+        last_x = math.floor((r.right() + size - xx) / tile_w)
+        first_y = math.ceil((r.top() - size - yy) / tile_h)
+        last_y = math.floor((r.bottom() + size - yy) / tile_h)
+        for col in range(first_x, last_x + 1):
+            for row in range(first_y, last_y + 1):
+                p.drawEllipse(QPointF(xx + col * tile_w, yy + row * tile_h), size, size)
     p.restore()
 
 

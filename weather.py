@@ -816,6 +816,7 @@ class WeatherPanel(ui.Pinnable, Card):
     H_MAIN = 336
     PIN_PASS = ("box",)             # сквозь подложку настроек тоже можно тянуть окно
     H_SET = 140                     # шестерёнка: город (по интернет-адресу) + «Обновить», советы, дождь, единицы
+    RESERVED_CARD_H = H_MAIN + H_SET
 
     def __init__(self, cat):
         super().__init__(self.CW, self.H_MAIN)
@@ -872,7 +873,7 @@ class WeatherPanel(ui.Pinnable, Card):
 
     def _data(self):
         if self.isVisible():
-            self._layout(self.open_set, animate=False)
+            self.retry.setVisible(self.svc.data is None and not self.svc.busy and bool(self.svc.error))
             self.update()
 
     def mouseMoveEvent(self, e):
@@ -888,7 +889,6 @@ class WeatherPanel(ui.Pinnable, Card):
 
     def toggle_settings(self):
         self.open_set = not self.open_set
-        self.box.setVisible(self.open_set)
         self._layout(self.open_set, animate=True)
 
     def _units(self, i):
@@ -897,19 +897,20 @@ class WeatherPanel(ui.Pinnable, Card):
     # ---------- раскладка ----------
     def _layout(self, with_set, animate=False):
         h = self.H_MAIN + (self._set_h() if with_set else 0)
-        if animate:
-            ui.smooth_card_h(self, self.CW, h)
-        else:
-            ui.set_geo_keep_bottom(self, self.CW + 24, h + 24 + self.ARROW) if self.isVisible() else \
-                self.setFixedSize(self.CW + 24, h + 24 + self.ARROW)
-            self.card = QRectF(12, 8, self.CW, h)
-        c = QRectF(12, 8, self.CW, h)
+        if not with_set:
+            self.box.hide()
+        ui.smooth_card_h(self, self.CW, h, ms=260 if animate else 0, step=self._place_controls)
+        self._place_controls()
+
+    def _place_controls(self):
+        c = self.card
         self.b_close.move(int(c.right() - 42), int(c.y() + 14))
         self.b_gear.move(int(c.right() - 78), int(c.y() + 14))
         self.retry.move(int(c.center().x() - 65), int(c.y() + 190))
         self.retry.setVisible(self.svc.data is None and not self.svc.busy and bool(self.svc.error))
         y = c.y() + self.H_MAIN - 4
         self.box.setGeometry(int(c.x() + 20), int(y), int(c.width() - 40), self._set_h() - 8)
+        self.box.setVisible(self.open_set and c.height() >= self.H_MAIN + self._set_h())
         bw = self.box.width()
         oy = 10                                          # 2.26.4: город и место — сами, без настроек
         self.tips.move(bw - 46, oy + 8)
