@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """2.26 — «Заметки» Тимоши.
 
-• NotesStore — заметки в файле %APPDATA%\\TimoshaDesktop\\notes.json (не пропадают при перезапуске
+• NotesStore — заметки в файле notes.json в папке текущей версии (не пропадают при перезапуске
   и при «Сбросить настройки»). Запись — через временный файл, чтобы не потерять при сбое.
 • NotesPanel — окно над Тимошей в текущем стиле: новая заметка сверху (Enter), заметки-карточки:
   клик — правка прямо в карточке; закреп сверху; цветная метка; списки с галочками; поиск;
@@ -9,6 +9,8 @@
 • paint_notes_icon / notes_page — плитка в «Сервисах» и её настройки (как у «Игр»).
 """
 import json, math, os, time, uuid
+import shutil
+import tempfile
 
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, QEvent, Signal
 from PySide6.QtGui import (QPainter, QColor, QPen, QPainterPath, QFont, QFontMetrics, QLinearGradient, QBrush,
@@ -39,8 +41,8 @@ def ease(u):
     return 1 - (1 - u) ** 3
 
 
-def notes_path():
-    base = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "TimoshaDesktop")
+def notes_path(app="TimoshaDesktop"):
+    base = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), app)
     try:
         os.makedirs(base, exist_ok=True)
     except OSError:
@@ -48,13 +50,35 @@ def notes_path():
     return os.path.join(base, "notes.json")
 
 
+def _copy_legacy_notes(path):
+    if os.path.exists(path):
+        return
+    try:
+        with open(notes_path(), "rb") as source, tempfile.NamedTemporaryFile(
+            dir=os.path.dirname(path), delete=False
+        ) as temporary:
+            try:
+                shutil.copyfileobj(source, temporary)
+                temporary.close()
+                os.link(temporary.name, path)
+            finally:
+                temporary.close()
+                os.unlink(temporary.name)
+    except (FileNotFoundError, FileExistsError):
+        pass
+    except OSError as exc:
+        _log("заметки Lite: не удалось скопировать прежний файл —", repr(exc))
+
+
 # ===================================================================
 class NotesStore:
     """Список заметок: {id, title, text, items | None, color, pinned, t, u}. items — [{"t": текст, "done": bool}].
     2.26.1: у заметки есть название; text — сам текст (у списка — пусто, вместо него items)."""
 
-    def __init__(self, path=None):
-        self.path = path or notes_path()
+    def __init__(self, path=None, *, app="TimoshaDesktop"):
+        self.path = path or notes_path(app)
+        if not path and app == "TimoshaDesktop-Lite":
+            _copy_legacy_notes(self.path)
         self.notes = []
         self.load()
 

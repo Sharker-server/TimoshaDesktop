@@ -398,7 +398,7 @@ class Timosha(QWidget):
             self.settings.setValue("services", S.dump(self.services))
             self.settings.setValue("notes_seeded", "true")
         import notes as N
-        self.notes = N.NotesStore()
+        self.notes = N.NotesStore(app=APP)
         self.notes_panel = None
         import games as G
         self.games_sfx = G.Sfx(self)
@@ -2473,13 +2473,16 @@ class Timosha(QWidget):
         p.translate(pivot[0] + dx, pivot[1] + dy)
         p.rotate(rot)
         p.translate(-pivot[0], -pivot[1])
-        p.drawPixmap(FULL, self.px[name], QRectF(self.px[name].rect()))
+        px = self._scaled(name) if name == "body" and self.k >= BASE_K * 1.6 else self.px[name]
+        p.drawPixmap(FULL, px, QRectF(px.rect()))
         p.restore()
 
     def _draw(self, p, name):
-        """Слой кота. Усы уменьшаем заранее, сглаженно, ровно под размер окна — иначе на маленьком Тимоше они
-        «рябят». Остальные слои рисуем как раньше: у век при заранее уменьшенных картинках видна кромка."""
-        px = self._scaled(name) if name.startswith("whisk") else self.px[name]     # заранее — только усы
+        """Усы уменьшаем заранее для чёткости, голову и уши при большом размере — для экономии CPU."""
+        cache_layer = name.startswith("whisk") or (
+            self.k >= BASE_K * 1.6 and (name == "head" or name.startswith("ears"))
+        )
+        px = self._scaled(name) if cache_layer else self.px[name]
         p.drawPixmap(FULL, px, QRectF(px.rect()))
 
     def _scaled(self, name):

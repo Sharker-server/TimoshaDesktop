@@ -125,13 +125,11 @@ def _ip_sources(lang):
     ru = lang == "ru"
     return (("ipwho.is", "https://ipwho.is/?lang=" + ("ru" if ru else "en"),
              lambda j: (j.get("success", True), j.get("city"), j.get("latitude"), j.get("longitude"))),
-            ("ip-api.com", "http://ip-api.com/json/?fields=status,city,lat,lon&lang=" + ("ru" if ru else "en"),
-             lambda j: (j.get("status") == "success", j.get("city"), j.get("lat"), j.get("lon"))),
+            ("ipapi.co", "https://ipapi.co/json/",
+             lambda j: (not j.get("error"), j.get("city"), j.get("latitude"), j.get("longitude"))),
             ("sypexgeo", "https://api.sypexgeo.net/json/",
              lambda j: (bool(j.get("city")), (j.get("city") or {}).get("name_ru" if ru else "name_en"),
                         (j.get("city") or {}).get("lat"), (j.get("city") or {}).get("lon"))),
-            ("ipapi.co", "https://ipapi.co/json/",
-             lambda j: (not j.get("error"), j.get("city"), j.get("latitude"), j.get("longitude"))),
             ("freeipapi", "https://freeipapi.com/api/json",
              lambda j: (True, j.get("cityName"), j.get("latitude"), j.get("longitude"))),
             ("geojs", "https://get.geojs.io/v1/ip/geo.json",
@@ -139,7 +137,7 @@ def _ip_sources(lang):
 
 
 def locate_ip(lang, timeout=6):
-    """Сначала два основных сервиса одновременно; если за 2,5 с ни один не ответил — подключаем остальные четыре.
+    """Сначала два основных сервиса одновременно; если за 2,5 с нет результата — подключаем остальные.
     Обычно уходит всего два маленьких запроса, а когда часть сервисов недоступна (без VPN в России) — всё равно
     быстро находим. Возвращает {"city", "lat", "lon", "src"}."""
     res, errs = [], []

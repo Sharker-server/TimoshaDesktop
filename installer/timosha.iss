@@ -273,6 +273,7 @@ begin
     if DeleteData then begin
       RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\{#AppKey}');
 #ifdef LITE
+      DeleteFile(ExpandConstant('{userappdata}\TimoshaDesktop-Lite\notes.json'));
       { папку с памятью и журналом Lite делит с полной версией — трогаем, только если полной нет }
       if not RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5B1F9D27-3C84-4E6A-A1D5-7F20C9E4B813}_is1') then
         DelTree(ExpandConstant('{userappdata}\TimoshaDesktop'), True, True, True);
