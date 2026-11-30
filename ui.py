@@ -2292,8 +2292,11 @@ class SpeechCloud(QWidget):
 
 
 # ===================================================================
+REMINDER_SNOOZE_MINUTES = (1, 5, 10, 15)
+
+
 class ReminderAlert(QWidget):
-    """Сработавшая напоминалка: облачко у головы Тимоши с кнопками «Готово» и «Ещё 5 мин».
+    """Сработавшая напоминалка: облачко у головы Тимоши с кнопками «Готово» и «Отложить».
     Висит, пока не нажмёшь (в отличие от обычной реплики)."""
     done = Signal(str)             # id
     snooze = Signal(str)
@@ -2310,18 +2313,26 @@ class ReminderAlert(QWidget):
         self.f_sub = font(12)
         self.when = ""
         self.b_done = PillButton(_tr("Готово"), "check", parent=self, primary=True)
-        self.b_snooze = PillButton(_tr("Ещё 5 мин"), "clock", parent=self)
+        self.b_snooze = PillButton("", "clock", parent=self)
+        self.set_snooze_minutes(5)
         for b in (self.b_done, self.b_snooze):
             b.setFixedHeight(38)
         self.b_done.clicked.connect(lambda: self._finish(self.done))
         self.b_snooze.clicked.connect(lambda: self._finish(self.snooze))
 
+    def set_snooze_minutes(self, minutes):
+        self.b_snooze.label = _tr("Отложить на {minutes} мин").format(minutes=minutes)
+        self.b_snooze.update()
+
     def show_for(self, cat, rid, text):
         self.rid, self.text = rid, text
+        self.set_snooze_minutes(cat.remind_snooze)
         self.when = _tr("Тимоша напоминает · ") + time.strftime("%H:%M")
         fm = QFontMetrics(self.f)
         tw = min(max(fm.horizontalAdvance(self.text), QFontMetrics(self.f_sub).horizontalAdvance(self.when)), 400)
-        w = max(tw + 92, 300)
+        snooze_label = _tr("Отложить на {minutes} мин").format(minutes=max(REMINDER_SNOOZE_MINUTES))
+        button_w = QFontMetrics(self.b_snooze.f).horizontalAdvance(snooze_label) + 42
+        w = max(tw + 92, 2 * button_w + 56, 300)
         h = 126 + 14
         self.setFixedSize(w, h)
         bw = (w - 12 - 36 - 8) // 2                  # две одинаковые кнопки на одной линии
@@ -6928,6 +6939,7 @@ class ServicePicker(Card):
         self.f_title = font(19, QFont.Bold)
         import services as S
         self.S = S
+        self.RESERVED_CARD_H = max(self._category_height(key) for key, _ in S.CATEGORIES)
         self.b_close = IconButton("close", 28, self, bg=SOFT, fg=MUTED, icon_size=15, stroke=2.4)
         self.b_close.clicked.connect(self.done)
         self.cats = Segmented([n for _, n in S.CATEGORIES], 0, self)
@@ -6935,6 +6947,7 @@ class ServicePicker(Card):
         self.rows = []
         self.ok = PillButton(_tr("Готово"), "check", parent=self, primary=True)
         self.ok.clicked.connect(self.done)
+        self._rows_anim = None
 
     def done(self):
         self.float_out()
@@ -6942,18 +6955,35 @@ class ServicePicker(Card):
 
     def open_over(self, cat):
         self._fill()
-        super().open_over(cat)
+        pos, self.arrow = self.anchored_position(cat)
+        self._tail_snap(cat, pos)
+        self.float_in(pos)
+
+    def _category_height(self, key):
+        extra_rows = 1 if key == "music" else 2 if key == "games" else 0
+        rows = sum(item[2] == key for item in self.S.CATALOG.values())
+        return 232 + 48 * (rows + extra_rows)
+
+    def _show_category_rows(self):
+        for widget in (*self.rows, self.ok):
+            widget.show()
 
     def _fill(self):
         S = self.S
         key = S.CATEGORIES[self.cats.index][0]
         for r in self.rows:
+            r.hide()
             r.deleteLater()
         self.rows = []
         have = {s.get("key") for s in self.cat.services}
         keys = [k for k, v in S.CATALOG.items() if v[2] == key]
-        h = 64 + 44 + (48 if key == "music" else 0) + (96 if key == "games" else 0) + len(keys) * 48 + 48 + 12 + 50 + 14
+        h = self._category_height(key)
         smooth_card_h(self, self.CW, h)                 # 2.24: смена раздела — плавно, как в других окнах
+        anim = self.__dict__.get("_ch_anim")
+        moving = anim is not None and anim.state() == QAbstractAnimation.Running
+        if moving and self._rows_anim is None:
+            self._rows_anim = anim
+            anim.finished.connect(self._show_category_rows)
         c = QRectF(12, self.card.y(), self.CW, h)
         self.b_close.move(int(c.right() - 42), int(c.y() + 15))
         self.cats.move(int(c.x() + 18), int(c.y() + 62))
@@ -6963,7 +6993,7 @@ class ServicePicker(Card):
             row = SvcRow(gs, _tr("крестики-нолики, шашки, морской бой, мышка — с Тимошей"), "games" in have, self)
             row.setGeometry(int(c.x() + 12), int(y), int(c.width() - 24), 48)
             row.clicked.connect(lambda: self._toggle("games"))
-            row.show()
+            row.setVisible(not moving)
             self.rows.append(row)
             y += 48
             ns = {"key": "notes", "name": _tr("Заметки"), "icon": "notepad", "grad": ["#ffe7a0", "#ffb36b"],
@@ -6971,7 +7001,7 @@ class ServicePicker(Card):
             row = SvcRow(ns, _tr("заметки и списки с галочками — сохраняются на компьютере"), "notes" in have, self)
             row.setGeometry(int(c.x() + 12), int(y), int(c.width() - 24), 48)
             row.clicked.connect(lambda: self._toggle("notes"))
-            row.show()
+            row.setVisible(not moving)
             self.rows.append(row)
             y += 48
         if key == "music":                               # 2.24: ТимошаPlay — только в разделе «Музыка»
@@ -6979,7 +7009,7 @@ class ServicePicker(Card):
             row = SvcRow(tp, _tr("авторский плейлист — играет прямо в Тимоше"), "tplay" in have, self)
             row.setGeometry(int(c.x() + 12), int(y), int(c.width() - 24), 48)
             row.clicked.connect(lambda: self._toggle("tplay"))
-            row.show()
+            row.setVisible(not moving)
             self.rows.append(row)
             y += 48
         for k in keys:
@@ -6989,16 +7019,17 @@ class ServicePicker(Card):
             row = SvcRow(svc, sub, k in have, self)
             row.setGeometry(int(c.x() + 12), int(y), int(c.width() - 24), 48)
             row.clicked.connect(lambda k=k: self._toggle(k))
-            row.show()
+            row.setVisible(not moving)
             self.rows.append(row)
             y += 48
         own = SvcRow({"key": "custom", "name": _tr("Своя ссылка"), "icon": "link", "grad": ["#cfc6c0", "#9d948f"]},
                      _tr("любой сайт: название и адрес"), False, self)
         own.setGeometry(int(c.x() + 12), int(y), int(c.width() - 24), 48)
         own.clicked.connect(self._custom)
-        own.show()
+        own.setVisible(not moving)
         self.rows.append(own)
         self.ok.setGeometry(int(c.x() + 18), int(y + 60), int(c.width() - 36), 42)
+        self.ok.setVisible(not moving)
         self.update()
 
     def _toggle(self, key):
@@ -10341,6 +10372,10 @@ class SettingsPanel(Card):
         self.laugh = Toggle(cat.laugh_on)
         self.laugh.toggled.connect(lambda on: cat.set_option("laugh_on", on))
         v.addWidget(Row(_tr("Смеяться вместе со мной"), self.laugh, hint=_tr("когда слышит в микрофоне «ха-ха»")))
+        self.meow_hi_t = Toggle(cat.meow_hello)
+        self.meow_hi_t.toggled.connect(lambda on: cat.set_option("meow_hello", on))
+        v.addWidget(Row(_tr("Мяукать при запуске и уходе"), self.meow_hi_t,
+                        hint=_tr("когда здоровается и когда прощается")))
         self.dnd_t = Toggle(cat.dnd)
         self.dnd_t.toggled.connect(cat.set_dnd)
         v.addWidget(Row(_tr("Не мешать"), self.dnd_t, hint=_tr("прятаться, когда игра или видео на весь экран")))
@@ -10420,10 +10455,6 @@ class SettingsPanel(Card):
         self.meow_t = Toggle(cat.meow)
         self.meow_t.toggled.connect(lambda on: cat.set_option("meow", on))
         v.addWidget(Row(_tr("Мяукать при напоминании"), self.meow_t, line=False))
-        self.meow_hi_t = Toggle(cat.meow_hello)
-        self.meow_hi_t.toggled.connect(lambda on: cat.set_option("meow_hello", on))
-        v.addWidget(Row(_tr("Мяукать при запуске и уходе"), self.meow_hi_t,
-                        hint=_tr("когда здоровается и когда прощается")))
         sw = QWidget()
         sl = QHBoxLayout(sw)
         sl.setContentsMargins(0, 0, 0, 0)
@@ -10440,6 +10471,11 @@ class SettingsPanel(Card):
         sl.addWidget(self.meow_sl)
         sl.addWidget(test)
         v.addWidget(Row(_tr("Громкость мяу"), sw, hint=_tr("общая для всех мяу")))
+        snooze = REMINDER_SNOOZE_MINUTES
+        self.snooze_t = Segmented([_tr("{minutes} мин").format(minutes=m) for m in snooze],
+                                  snooze.index(cat.remind_snooze))
+        self.snooze_t.changed.connect(lambda i: cat.set_option("remind_snooze", snooze[i]))
+        v.addWidget(Row(_tr("Откладывать на"), self.snooze_t))
         self.again = Segmented([_tr("Нет"), _tr("1 мин"), _tr("5 мин")], {0: 0, 1: 1, 5: 2}.get(cat.remind_again, 0))
         self.again.changed.connect(lambda i: cat.set_option("remind_again", (0, 1, 5)[i]))
         v.addWidget(Row(_tr("Напоминать снова"), self.again, hint=_tr("пока не нажмёшь «Готово»")))

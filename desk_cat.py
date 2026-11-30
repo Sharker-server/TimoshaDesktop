@@ -289,6 +289,8 @@ class Timosha(QWidget):
         self.remind_again = int(self.settings.value("remind_again", 0) or 0)
         if self.remind_again not in (0, 1, 5):
             self.remind_again = 0
+        snooze = str(self.settings.value("remind_snooze", 5))
+        self.remind_snooze = next((m for m in ui.REMINDER_SNOOZE_MINUTES if str(m) == snooze), 5)
         try:
             self.profile = json.loads(self.settings.value("profile", "") or "{}")
         except ValueError:
@@ -574,6 +576,7 @@ class Timosha(QWidget):
         self.settings.setValue("mic_device", self.mic_device)
         self.settings.setValue("meow_vol", self.meow_vol)
         self.settings.setValue("remind_again", self.remind_again)
+        self.settings.setValue("remind_snooze", self.remind_snooze)
         self.settings.setValue("profile", json.dumps(self.profile, ensure_ascii=False))
         self.settings.setValue("hotkeys", dump_keys(self.hotkey_keys))
         self.settings.setValue("pos", self.pos())
@@ -1387,7 +1390,7 @@ class Timosha(QWidget):
         self._next_alert()
 
     def _snooze(self, rid):
-        self.reminders.snooze(rid, 5 * 60)
+        self.reminders.snooze(rid, self.remind_snooze * 60)
         self._next_alert()
 
     # ---------- горячие клавиши ----------
@@ -1575,6 +1578,8 @@ class Timosha(QWidget):
     def set_option(self, attr, v):
         setattr(self, attr, v)
         self._save()
+        if attr == "remind_snooze":
+            self.alert.set_snooze_minutes(v)
         if attr in ("style_night", "style_bg"):
             self._apply_style(sound=False)
         if attr.startswith("xmas_"):

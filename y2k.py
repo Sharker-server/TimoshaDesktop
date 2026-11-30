@@ -362,8 +362,9 @@ class Y2K:
         elif key in ("imac", "lagoon", "desk"):
             if self.cat.typing_now(now):
                 hr = (hr[0], hr[1] + 2.5, hr[2], 0)
-            if key == "imac" and now - self.cat.click_t < 0.12:
-                hl = (hl[0], hl[1] + 2.5, hl[2], 0)
+        if key in ("imac", "mkb"):
+            mouse = self._styled_mouse(key, now - self.cat.click_t < 0.12)
+            hl = (mouse.x() + 2, mouse.y() - 12, "top", 0)
         if key == "mtab":                       # правая лапа гладит слоника по спинке туда-обратно
             u = math.sin(now * 2 * math.pi / 1.8)
             hr = (hr[0] + 24 * u, hr[1] - 3 * abs(u), hr[2], 0)
@@ -383,13 +384,17 @@ class Y2K:
     def draw_desk(self, p, now, typing, clicking, an, right_arm):
         """Рисует реквизит и лапы. right_arm(p) — обычная правая лапа (машет / шалит)."""
         cat = self.cat
+        follow_mouse = self.style == "newyear" and self.swap is None and "desk" in self.props
         for name, dy in self.shown().items():
             if name == "desk":
-                self._desk_normal(p, dy, typing)
+                if follow_mouse:
+                    cat._desk(p, typing)
+                else:
+                    self._desk_normal(p, dy, typing)
             elif name == "deck":
                 self._deck(p, now, dy)
             elif name == "imac":
-                self._pix(p, "imac", dy)
+                self._aqua_desk(p, dy, clicking)
                 self._lit_keys(p, dy, 178, 381, 24.5, 12.5, 2.5, 20, 9.5, QColor(255, 255, 255, 235), typing)
             elif name == "glasskb":
                 self._pix(p, "glasskb", dy)
@@ -401,13 +406,16 @@ class Y2K:
                     p.fillRect(QRectF(0, 414, 440, 26), QColor(14, 26, 34, 230))
                 self._lamp(p, now, dy)
             elif name == "mkb":
-                self._mkb(p, dy, typing)
+                self._mkb(p, dy, typing, clicking)
             elif name == "mtab":
                 self._mtab(p, now, dy)
             elif name == "xtree":
                 self._xtree(p, now, dy)
         hl, hr, _ = self.hands(now)
-        self._hand(p, SHL, hl, 40)
+        if follow_mouse:
+            cat._left_arm(p, clicking)
+        else:
+            self._hand(p, SHL, hl, 40)
         delegate = now < cat.wave_until or (an and cat._antic_paw(now, *an) is not None)
         if delegate and self.swap is None:
             right_arm(p)
@@ -472,7 +480,47 @@ class Y2K:
         p.setPen(QPen(c, w))
         p.drawPath(path)
 
-    def _mkb(self, p, dy, typing):
+    def _styled_mouse(self, key, clicking):
+        if self.swap is not None:
+            return QPointF(84, 403)
+        m = self.cat._mouse_pos()
+        if key == "imac":
+            # Шайба шире обычной мышки, поэтому держим её внутри стеклянного коврика.
+            m = QPointF(42 + (m.x() - 38) * 84 / 92, 394 + (m.y() - 388) * 10 / 30)
+        return m + QPointF(0, 2.5 if clicking else 0)
+
+    def _aqua_desk(self, p, dy, clicking):
+        pm = self.px.get("imac")
+        if pm is None or pm.isNull():
+            return
+        p.save()
+        p.translate(0, dy)
+        mat = QRectF(8, 366, 151, 72)
+        glass = QLinearGradient(mat.topLeft(), mat.bottomLeft())
+        glass.setColorAt(0, QColor(151, 238, 255, 170))
+        glass.setColorAt(1, QColor(12, 118, 150, 195))
+        p.setPen(QPen(QColor(160, 243, 255, 205), 1.8))
+        p.setBrush(glass)
+        p.drawRoundedRect(mat, 14, 14)
+        p.setPen(QPen(QColor(230, 255, 255, 105), 1.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(mat.adjusted(4, 4, -4, -4), 11, 11)
+
+        mouse = self._styled_mouse("imac", clicking)
+        socket = QPointF(170, 364)
+        cable = QPainterPath(QPointF(mouse.x(), mouse.y() - 25))
+        cable.cubicTo(QPointF(mouse.x() + 12, 332), QPointF(139, 334), socket)
+        p.setPen(QPen(QColor(128, 232, 247), 2.3))
+        p.drawPath(cable)
+        # В исходном спрайте клавиатура и шайба уже имеют оформление Аквы.
+        keyboard_src = QRectF(215, 52, pm.width() - 215, pm.height() - 52)
+        keyboard = QRectF(56 + 215 / 2, 338 + 52 / 2, keyboard_src.width() / 2, keyboard_src.height() / 2)
+        p.drawPixmap(keyboard, pm, keyboard_src)
+        mouse_src = QRectF(0, 74, 112, 110)
+        p.drawPixmap(QRectF(mouse.x() - 28, mouse.y() - 27.5, 56, 55), pm, mouse_src)
+        p.restore()
+
+    def _mkb(self, p, dy, typing, clicking):
         """Неоновые клавиатура и коврик с мышкой."""
         p.save()
         p.translate(0, dy)
@@ -494,13 +542,14 @@ class Y2K:
                     p.setPen(QPen(QColor(143, 233, 255, 100), 1.0))
                 p.drawRoundedRect(QRectF(182 + col * 24.5 + row * 3, 379 + row * 13.5, 20, 10.5), 2.5, 2.5)
         mouse = QPainterPath()
-        mouse.addRoundedRect(QRectF(66, 380, 36, 46), 17, 20)
+        m = self._styled_mouse("mkb", clicking)
+        mouse.addRoundedRect(QRectF(m.x() - 18, m.y() - 23, 36, 46), 17, 20)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(12, 34, 40))
         p.drawPath(mouse)
         self._neon(p, mouse, 1.8)
         p.setPen(QPen(self.CL, 2))
-        p.drawLine(QPointF(84, 386), QPointF(84, 398))
+        p.drawLine(m - QPointF(0, 17), m - QPointF(0, 5))
         p.restore()
         self._lit_keys(p, dy, 182, 379, 24.5, 13.5, 3, 20, 10.5, QColor(143, 233, 255, 235), typing)
 
