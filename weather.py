@@ -27,7 +27,7 @@ except Exception:                                   # pragma: no cover
     def _log(*a):
         pass
 
-UA = {"User-Agent": "TimoshaDesktop/2.29 (desktop pet; https://t-memory.duckdns.org)"}
+UA = {"User-Agent": "TimoshaDesktop/2.29.1 (desktop pet; https://t-memory.duckdns.org)"}
 
 # ---------------- коды погоды WMO → вид ----------------
 KINDS = {0: "clear", 1: "partly", 2: "partly", 3: "cloudy", 45: "fog", 48: "fog",
