@@ -11,7 +11,7 @@
 ;    настройки и автозапуск при этом сохраняются;
 ;  • при удалении спрашиваем, стереть ли настройки, напоминалки и память.
 ; Настройки и память всегда живут у пользователя: реестр HKCU\Software\<AppKey> и папка %APPDATA%\<AppKey>.
-#define AppVersion "2.28.1"
+#define AppVersion "2.29"
 #ifdef LITE
   #define AppName "Timosha Desktop Lite"
   #define OldName "TimoshaDesktop Lite"
