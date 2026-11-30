@@ -8,7 +8,7 @@ import math, os, time
 
 from PySide6.QtCore import Qt, QTimer, QPointF, QRectF
 from PySide6.QtGui import (QColor, QPen, QBrush, QPainterPath, QLinearGradient, QRadialGradient,
-                           QConicalGradient, QFont, QFontDatabase, QPainter)
+                           QConicalGradient, QGradient, QFont, QFontDatabase, QPainter)
 
 NAMES = ("normal", "chrome", "lagoon", "aqua", "memory", "newyear")      # 2.28: + Новогодний
 CUR = {"name": "normal", "bg": "full"}       # bg: full / calm / off
@@ -398,7 +398,7 @@ NO_OBJ = [False]       # фоновый режим плеера: свои све
 _LAST_BASE = {}
 
 
-def card_bg(p, path, rect, now, mini=False, objects=True, obj_k=1.0, busy=False):
+def card_bg(p, path, rect, now, mini=False, objects=True, obj_k=1.0, busy=False, lagoon_player=False):
     """Рисует фон карточки в стиле (с живыми рыбками и т. п.). False — стиль обычный.
     obj_k — видимость предметов фона (0..1): пока окно тянут, рыбки плавно прячутся и потом возвращаются.
     busy — окно прямо сейчас меняет размер: неподвижный слой не перерисовываем, а растягиваем последний."""
@@ -412,12 +412,12 @@ def card_bg(p, path, rect, now, mini=False, objects=True, obj_k=1.0, busy=False)
         if obj_k <= 0.01:
             objects = False
     try:
-        return _card_bg(p, path, rect, now, mini, objects, busy)
+        return _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player)
     finally:
         OBJ_ALPHA = saved
 
 
-def _card_bg(p, path, rect, now, mini, objects, busy):
+def _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player=False):
     n = CUR["name"]
     m = motion()
     t = now * (m if m > 0 else 0.0)
@@ -427,7 +427,21 @@ def _card_bg(p, path, rect, now, mini, objects, busy):
     p.setClipPath(path)
     NO_OBJ[0] = not objects
     last = _LAST_BASE.get(n)
-    if busy and not mini and last is not None:     # тянут — растягиваем готовую картинку (быстро, без рывков)
+    if n == "lagoon" and lagoon_player:
+        # Один образец цвета «чёлки» для всех пропорций плеера. Рыбок и пузырьки не масштабируем.
+        reference = QRectF(0, 0, 720, 58)
+        p.save()
+        p.translate(rect.topLeft())
+        p.scale(rect.width() / reference.width(), rect.height() / reference.height())
+        _lagoon_base(p, reference)
+        _lagoon_glow(p, reference, t)
+        p.restore()
+        _bg_lagoon(p, rect, t, m, mini, "objects")
+        base = False
+    elif n == "aqua":
+        fn(p, rect, t, m, mini)
+        base = False
+    elif busy and not mini and last is not None:     # тянут — растягиваем готовую картинку (быстро, без рывков)
         p.drawPixmap(rect, last, QRectF(last.rect()))
         fn(p, rect, t, m, mini, "anim")
         base = False
@@ -510,25 +524,29 @@ def _bg_chrome(p, r, t, m, mini, layer="all"):
     hy = r.bottom() - r.height() * (0.26 if not mini else 0.34)
     cx = r.center().x()
     if layer != "anim":
-        _chrome_base(p, r, t, mini, hy, cx, layer == "base")
+        _chrome_base(p, r)
     if layer == "base":
         return
+    _chrome_details(p, r, t, mini, hy, cx)
     _chrome_anim(p, r, t, mini, hy)
 
 
-def _chrome_base(p, r, t, mini, hy, cx, frozen):
+def _chrome_base(p, r):
     p.fillRect(r, _grad(r, ((0, "#14295e"), (0.6, "#0a1534"), (1, "#03060f"))))
     # туман-сияние
     g = QRadialGradient(QPointF(r.x() + r.width() * 0.75, r.y() + r.height() * 0.1), r.width() * 0.8)
     g.setColorAt(0, QColor(178, 139, 255, 60))
     g.setColorAt(1, QColor(178, 139, 255, 0))
     p.fillRect(r, QBrush(g))
+
+
+def _chrome_details(p, r, t, mini, hy, cx):
     # звёзды
     p.setPen(Qt.NoPen)
     for i in range(10 if mini else 22):
         x = r.x() + (i * 97.3 % 1.0 + (i * 0.618) % 1.0) % 1.0 * r.width()
         y = r.y() + ((i * 0.377) % 1.0) * r.height() * 0.55
-        a = 0.45 + (0.0 if frozen else 0.35 * math.sin(t * 2.2 + i * 1.7))
+        a = 0.45 + 0.35 * math.sin(t * 2.2 + i * 1.7)
         p.setBrush(QColor(220, 240, 255, int(255 * max(0.0, a) * 0.6)))
         p.drawEllipse(QPointF(x, y), 1.1, 1.1)
     # перспективная сетка внизу (лучи стоят на месте)
@@ -580,21 +598,30 @@ def _cube(p, c, s, ang):
         p.drawPath(path)
 
 
-def _bg_lagoon(p, r, t, m, mini, layer="all"):
-    if layer != "anim":
-        p.fillRect(r, _grad(r, ((0, "#04202a"), (1, "#083a46"))))
-        g2 = QRadialGradient(QPointF(r.right() - r.width() * 0.1, r.y() + r.height() * 0.15), r.width() * 0.5)
-        g2.setColorAt(0, QColor(95, 243, 230, 40))
-        g2.setColorAt(1, QColor(95, 243, 230, 0))
-        p.fillRect(r, QBrush(g2))
-    if layer == "base":
-        return
+def _lagoon_base(p, r):
+    p.fillRect(r, _grad(r, ((0, "#04202a"), (1, "#083a46"))))
+    g = QRadialGradient(QPointF(r.right() - r.width() * 0.1, r.y() + r.height() * 0.15), r.width() * 0.5)
+    g.setColorAt(0, QColor(95, 243, 230, 40))
+    g.setColorAt(1, QColor(95, 243, 230, 0))
+    p.fillRect(r, QBrush(g))
+
+
+def _lagoon_glow(p, r, t):
     # свет лава-лампы слева внизу — дышит
     pulse = 0.75 + 0.25 * math.sin(t * 0.8)
     g = QRadialGradient(QPointF(r.x() + r.width() * 0.08, r.bottom() - r.height() * 0.12), r.width() * 0.55)
     g.setColorAt(0, QColor(255, 95, 162, int(85 * pulse)))
     g.setColorAt(1, QColor(255, 95, 162, 0))
     p.fillRect(r, QBrush(g))
+
+
+def _bg_lagoon(p, r, t, m, mini, layer="all"):
+    if layer not in ("anim", "objects"):
+        _lagoon_base(p, r)
+    if layer == "base":
+        return
+    if layer != "objects":
+        _lagoon_glow(p, r, t)
     # кои
     track = 1200.0                                          # путь не зависит от ширины окна
     fish = ((0.80, 0.0, "kohaku", 1.0), (0.90, 0.47, "ogon", 0.8), (0.70, 0.72, "showa", 0.9))
@@ -731,16 +758,23 @@ def _bg_newyear(p, r, t, m, mini, layer="all"):
         g.setColorAt(0, QColor(255, 236, 170, 34))
         g.setColorAt(1, QColor(255, 236, 170, 0))
         p.fillRect(r, QBrush(g))
-        p.setPen(Qt.NoPen)
-        for i in range(10 if mini else 22):            # звёзды — в неподвижном слое
-            k = (i * 0.754877) % 1.0
-            sx = r.x() + ((i * 0.381966 + 0.05) % 1.0) * r.width()
-            sy = r.y() + k * r.height() * 0.7
-            p.setBrush(QColor(255, 248, 220, 70 + (i * 37) % 80))
-            p.drawEllipse(QPointF(sx, sy), 0.9 + (i % 3) * 0.35, 0.9 + (i % 3) * 0.35)
-    if layer == "base" or NO_OBJ[0]:
+    if layer == "base":
         return
-    snowflakes(p, r, t, 12 if mini else 26, OBJ_ALPHA[mini] * 1.15)
+    # Кешируется только небо: при смене размеров окна звёзды и снег рисуются круглыми поверх него.
+    p.setPen(Qt.NoPen)
+    tile_w, tile_h = 420, 360
+    for i in range(10 if mini else 22):
+        sx = ((i * 0.381966 + 0.05) % 1.0) * tile_w
+        sy = (i * 0.754877 % 1.0) * tile_h
+        radius = 0.9 + (i % 3) * 0.35
+        p.setBrush(QColor(255, 248, 220, 70 + (i * 37) % 80))
+        for col in range(math.ceil((r.left() - radius - sx) / tile_w),
+                         math.floor((r.right() + radius - sx) / tile_w) + 1):
+            for row in range(math.ceil((r.top() - radius - sy) / tile_h),
+                             math.floor((r.bottom() + radius - sy) / tile_h) + 1):
+                p.drawEllipse(QPointF(sx + col * tile_w, sy + row * tile_h), radius, radius)
+    if not NO_OBJ[0]:
+        snowflakes(p, r, t, 12 if mini else 26, OBJ_ALPHA[mini] * 1.15)
 
 
 # дорожки: (старт x, старт y, конец x, конец y — в долях окна; волна; сдвиг по времени; размер)
@@ -812,7 +846,8 @@ def _bg_aqua(p, r, t, m, mini, layer="all"):
 
 
 def _aqua_base(p, r):
-    g = QRadialGradient(QPointF(r.center().x(), r.y() - r.height() * 0.1), r.height() * 1.25)
+    g = QRadialGradient(QPointF(0.5, -0.1), 1.25)
+    g.setCoordinateMode(QGradient.ObjectBoundingMode)
     g.setColorAt(0, QColor("#4fd6f6"))
     g.setColorAt(0.45, QColor("#1592cc"))
     g.setColorAt(1, QColor("#043d66"))

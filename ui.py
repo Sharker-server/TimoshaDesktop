@@ -669,7 +669,8 @@ class Card(FloatWindow):
             p.setPen(Qt.NoPen)
             p.setBrush(CREAM)
             p.drawPath(path)
-            skin.card_bg(p, path, r, time.time(), objects=self.bg_objects(), obj_k=self.bg_obj_k(), busy=self.bg_busy())
+            skin.card_bg(p, path, r, time.time(), objects=self.bg_objects(), obj_k=self.bg_obj_k(),
+                         busy=self.bg_busy(), lagoon_player=getattr(self, "LAGOON_PLAYER_PALETTE", False))
         else:
             p.setBrush(CREAM)
             p.setPen(QPen(EDGE, 1.5))
@@ -3690,8 +3691,12 @@ class PillMenu(QWidget):
     """Маленькое меню у курсора: плавно появляется и тает. items — [(key, текст, иконка, отмечен?)], None — черта."""
     picked = Signal(str)
 
-    def __init__(self, parent):
-        super().__init__(parent)
+    def __init__(self, parent, floating=False):
+        flags = Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint if floating else Qt.Widget
+        super().__init__(parent, flags)
+        if floating:
+            self.setAttribute(Qt.WA_TranslucentBackground)
+            self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.items = []
         self.hover = -1
         self.f = font(13, QFont.DemiBold)
@@ -3715,8 +3720,15 @@ class PillMenu(QWidget):
         self._sl = None
         h = sum(self.ROW if it else 9 for it in items) + 12
         par = self.parent()
-        x = max(14, min(int(pos.x()) - 20, par.width() - w - 14))
-        y = max(10, min(int(pos.y()) - 12, par.height() - h - 10))
+        if self.isWindow():
+            anchor = par.mapToGlobal(QPointF(pos).toPoint())
+            screen = QGuiApplication.screenAt(anchor) or par.screen()
+            area = screen.availableGeometry()
+            x = max(area.left(), min(anchor.x() - 20, area.right() - w + 1))
+            y = max(area.top(), min(anchor.y() - 12, area.bottom() - h + 1))
+        else:
+            x = max(14, min(int(pos.x()) - 20, par.width() - w - 14))
+            y = max(10, min(int(pos.y()) - 12, par.height() - h - 10))
         self.setGeometry(x, y, w, h)
         self.hover = -1
         self.anim.stop()
@@ -3724,6 +3736,7 @@ class PillMenu(QWidget):
         self.anim.setStartValue(0.0)
         self.anim.setEndValue(1.0)
         self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.eff.setOpacity(0.0)
         self.show()
         self.raise_()
         self.anim.start()
@@ -3880,11 +3893,12 @@ class PillMenu(QWidget):
 
 
 AMB_EQ = (("bars", _tr("Хромовые столбики")), ("mirror", _tr("Зеркальный")), ("wave", _tr("Волна")),
-          ("bolt", _tr("Молнии")), ("retro", _tr("Ретро-индикатор")))
+          ("bolt", _tr("Бегущий импульс")), ("retro", _tr("Ретро-индикатор")))
 
 
 class MusicPanel(Card):
     """Плеер: «Сейчас играет» (браузер и другие программы) и «Мои треки» (свой проигрыватель Тимоши)."""
+    LAGOON_PLAYER_PALETTE = True
     CW = 380            # ширина карточки
     BASE = 296          # высота без плейлиста (с нижней строкой: повтор, перемешать, громкость)
     LIST = 236          # высота раскрытого плейлиста
@@ -3977,8 +3991,7 @@ class MusicPanel(Card):
         self.amb_timer.timeout.connect(lambda: self.update(self.card.toRect()))
         self.amb_bars = [0.0] * 20
         self.amb_flies = []
-        self.amb_bolt = (0.0, [])
-        self.pill = PillMenu(self)
+        self.pill = PillMenu(self, floating=True)
         self.pill.picked.connect(self._pill_pick)
         self.pill_watch = QTimer(self)
         self.pill_watch.timeout.connect(self._poll_pill_click)
@@ -4423,8 +4436,11 @@ class MusicPanel(Card):
                 self._rs_surface = self.geometry()
             self._list_surface = True
             self._apply_height()
+        self.grow.blockSignals(True)
         self.grow.setStartValue(float(self.list_h))
         self.grow.setEndValue(float(self.list_full if self.list_open else 0))
+        self.grow.setCurrentTime(0)
+        self.grow.blockSignals(False)
         self.grow.start()
         self.hide_at = time.time() + 30
 
@@ -5538,7 +5554,8 @@ class MusicPanel(Card):
             p.setPen(Qt.NoPen)
             p.setBrush(CREAM)
             p.drawPath(path)
-            skin.card_bg(p, path, self.card, time.time(), objects=True, obj_k=self.bg_obj_k(), busy=self.bg_busy())
+            skin.card_bg(p, path, self.card, time.time(), objects=True, obj_k=self.bg_obj_k(),
+                         busy=self.bg_busy(), lagoon_player=self.LAGOON_PLAYER_PALETTE)
         else:
             p.setBrush(CREAM)
             p.setPen(QPen(EDGE, 1.5))
@@ -5734,7 +5751,7 @@ class MusicPanel(Card):
     def eventFilter(self, watched, event):
         if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and self.pill.isVisible():
             pos = self.mapFromGlobal(event.globalPosition().toPoint())
-            if not self.pill.geometry().contains(pos):
+            if not self.pill.rect().contains(self.pill.mapFromGlobal(event.globalPosition().toPoint())):
                 # ПКМ над плеером обработает mouseReleaseEvent, не открывая меню заново.
                 if event.button() != Qt.RightButton or not self.card.contains(QPointF(pos)):
                     self.pill.fade()
@@ -5747,7 +5764,7 @@ class MusicPanel(Card):
             return
         import winsys
         pos = self.mapFromGlobal(QCursor.pos())
-        if not self.pill.geometry().contains(pos) and not self.card.contains(QPointF(pos)) and winsys.mouse_down():
+        if not self.pill.rect().contains(self.pill.mapFromGlobal(QCursor.pos())) and not self.card.contains(QPointF(pos)) and winsys.mouse_down():
             self.pill.fade()
 
     def _pill_pick(self, key):
@@ -5987,7 +6004,6 @@ class MusicPanel(Card):
             p.drawEllipse(QPointF(x, y), r * 3.2, r * 3.2)
 
     def _paint_amb_eq(self, p, r, kind, lv, now, sk):
-        import random as _r
         from PySide6.QtGui import QLinearGradient
         n = len(self.amb_bars)
         for i in range(n):                                  # у каждого столбика своё дыхание
@@ -6000,6 +6016,12 @@ class MusicPanel(Card):
         if kind in ("bars", "mirror", "retro"):
             gap = 4.0
             bw = (r.width() - gap * (n - 1)) / n
+            g = QLinearGradient(QPointF(0, r.y()), QPointF(0, r.bottom()))
+            if sk == "chrome" or kind == "bars":
+                g.setColorAt(0, QColor("#f4f8ff")); g.setColorAt(0.45, QColor("#c3cfe4"))
+                g.setColorAt(0.6, QColor("#8a9ab8")); g.setColorAt(1, QColor(a1))
+            else:
+                g.setColorAt(0, QColor(a1)); g.setColorAt(1, QColor(a2))
             for i, v in enumerate(self.amb_bars):
                 x = r.x() + i * (bw + gap)
                 if kind == "retro":
@@ -6014,12 +6036,6 @@ class MusicPanel(Card):
                         p.drawRoundedRect(QRectF(x, yy, bw, sh), 1.5, 1.5)
                     continue
                 h = max(3.0, v * r.height())
-                g = QLinearGradient(QPointF(0, r.y()), QPointF(0, r.bottom()))
-                if sk == "chrome" or kind == "bars":
-                    g.setColorAt(0, QColor("#f4f8ff")); g.setColorAt(0.45, QColor("#c3cfe4"))
-                    g.setColorAt(0.6, QColor("#8a9ab8")); g.setColorAt(1, QColor(a1))
-                else:
-                    g.setColorAt(0, QColor(a1)); g.setColorAt(1, QColor(a2))
                 p.setPen(Qt.NoPen)
                 p.setBrush(g)
                 if kind == "mirror":
@@ -6048,33 +6064,57 @@ class MusicPanel(Card):
             p.setPen(QPen(QBrush(g), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.drawPath(path)
         elif kind == "bolt":
-            t0, pts = self.amb_bolt
-            if now - t0 > 0.07 + (1 - lv) * 0.12 or not pts:   # громче — чаще перерисовывается разряд
-                pts = []
-                k = 11
-                for i in range(k + 1):
-                    x = r.x() + 10 + (r.width() - 20) * i / k
-                    y = r.center().y() + (0 if i in (0, k) else _r.uniform(-1, 1) * r.height() * (0.15 + 0.4 * lv))
-                    pts.append(QPointF(x, y))
-                self.amb_bolt = (now, pts)
-            path = QPainterPath(pts[0])
-            for q in pts[1:]:
-                path.lineTo(q)
-            for w, a in ((9, 0.12 + 0.2 * lv), (4, 0.3 + 0.3 * lv)):
-                gc = QColor(a2 if w > 5 else a1); gc.setAlphaF(min(1.0, a))
-                p.setPen(QPen(gc, w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                p.setBrush(Qt.NoBrush)
-                p.drawPath(path)
-            p.setPen(QPen(QColor(255, 255, 255, int(170 + 85 * lv)), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawPath(path)
-            from PySide6.QtGui import QRadialGradient
-            for q in (pts[0], pts[-1]):
-                g = QRadialGradient(QPointF(q.x() - 2, q.y() - 2), 9)
-                g.setColorAt(0, QColor("#ffffff")); g.setColorAt(0.5, QColor("#c3cfe4")); g.setColorAt(1, QColor("#5b6f9e"))
-                p.setPen(Qt.NoPen)
-                p.setBrush(g)
-                p.drawEllipse(q, 7, 7)
+            self._paint_running_pulse(p, r, lv, now, a1, a2)
         p.restore()
+
+    def _paint_running_pulse(self, p, r, level, now, accent, glow):
+        segments = 22
+        track = []
+        for i in range(segments + 1):
+            u = i / segments
+            zigzag = 0.64 * math.sin(i * 2.31 + now * 2.1) + 0.36 * math.cos(i * 3.7 - now * 1.5)
+            y = r.center().y() + zigzag * math.sin(math.pi * u) * r.height() * (0.25 + 0.08 * level)
+            track.append(QPointF(r.x() + r.width() * u, y))
+        path = QPainterPath(track[0])
+        for point in track[1:]:
+            path.lineTo(point)
+        color = QColor(accent)
+        color.setAlphaF(0.38)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(color, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPath(path)
+
+        # Искра уходит за край, пока хвост затухает, и появляется с другой стороны.
+        tail = 6.0
+        head = ((now * 0.55) % 1.0) * (segments + tail)
+        for i in range(segments):
+            distance = head - i
+            if not 0 <= distance < tail:
+                continue
+            endpoint = track[i] + (track[i + 1] - track[i]) * min(1.0, distance)
+            fade = (1.0 - distance / tail) ** 1.4
+            color = QColor(glow)
+            color.setAlphaF(fade * (0.55 + 0.28 * level))
+            p.setPen(QPen(color, 3.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(track[i], endpoint)
+
+        if head < segments:
+            i = int(head)
+            point = track[i] + (track[i + 1] - track[i]) * (head - i)
+            alpha = min(1.0, head, segments - head)
+            radius = 2.5 + 1.8 * level
+            g = QRadialGradient(point, radius * 3.0)
+            outer = QColor(glow)
+            outer.setAlphaF(0.65 * alpha)
+            inner = QColor(255, 255, 255)
+            inner.setAlphaF(alpha)
+            g.setColorAt(0.0, inner)
+            g.setColorAt(0.24, inner)
+            g.setColorAt(0.44, outer)
+            g.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(g)
+            p.drawEllipse(point, radius * 3.0, radius * 3.0)
 
     # ---------- рисование ----------
     def _cover_img(self, data):

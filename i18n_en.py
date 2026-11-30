@@ -496,7 +496,7 @@ EN = {
     'Хромовые столбики': 'Chrome bars',
     'Зеркальный': 'Mirror',
     'Волна': 'Wave',
-    'Молнии': 'Lightning',
+    'Бегущий импульс': 'Running pulse',
     'Ретро-индикатор': 'Retro meter',
     'Закрепить плеер': 'Pin the player',
     'Открепить плеер': 'Unpin the player',
