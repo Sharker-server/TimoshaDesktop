@@ -10,7 +10,7 @@
   2) повторяются ли они периодично (автокорреляция огибающей),
   3) достаточно ли громко и есть ли «провалы» между всплесками.
 """
-import collections, threading
+import collections, os, threading
 from i18n import _tr
 import numpy as np
 
@@ -181,7 +181,7 @@ class Mic:
 import io, json, queue, urllib.request, urllib.parse
 
 GOOGLE_URL = ("https://www.google.com/speech-api/v2/recognize?client=chromium&lang={lang}"
-              "&key=AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw&pFilter=0")
+              "&key={key}&pFilter=0")
 
 
 def _flac_or_l16(pcm):
@@ -196,8 +196,12 @@ def _flac_or_l16(pcm):
 
 
 def recognize_google(pcm, lang="ru-RU", timeout=12):
+    key = os.getenv("TIMOSHA_GOOGLE_SPEECH_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError(_tr("Голосовой поиск не настроен"))
     data, ctype = _flac_or_l16(pcm)
-    req = urllib.request.Request(GOOGLE_URL.format(lang=urllib.parse.quote(lang)), data=data,
+    req = urllib.request.Request(GOOGLE_URL.format(lang=urllib.parse.quote(lang, safe=""),
+                                                   key=urllib.parse.quote(key, safe="")), data=data,
                                  headers={"Content-Type": ctype, "User-Agent": "Mozilla/5.0"})
     raw = urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "replace")
     for line in raw.splitlines():
@@ -271,6 +275,9 @@ class VoiceQuery:
     def start(self):
         if self.state in ("listening", "recognizing"):
             return
+        if not os.getenv("TIMOSHA_GOOGLE_SPEECH_API_KEY", "").strip():
+            self.state, self.text, self.error, self.level = "error", "", _tr("Голосовой поиск не настроен"), 0.0
+            return
         self.state, self.text, self.error, self.level, self._stop = "listening", "", "", 0.0, False
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -317,8 +324,8 @@ class VoiceQuery:
         try:
             lang = self.lang() if callable(self.lang) else self.lang
             text = recognize_google(np.concatenate(frames), lang)
-        except Exception as e:
-            self.state, self.error = "error", _tr("Не получилось распознать (нужен интернет): %s") % str(e)[:80]
+        except Exception:
+            self.state, self.error = "error", _tr("Не получилось распознать речь. Проверь интернет и настройки голосового поиска")
             return
         if self.state == "idle":
             return
