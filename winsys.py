@@ -163,6 +163,17 @@ _SHELL = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Xaml
           "LockScreenBackstopFrame", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland")
 
 
+def left_mouse_down():
+    """Состояние левой кнопки вне окна, либо None без системного опроса."""
+    if WIN:
+        try:
+            import ctypes
+            return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000)
+        except Exception:
+            pass
+    return None
+
+
 def mouse_down():
     """Нажата ли сейчас кнопка мыши — где угодно на экране (чтобы закрыть плеер кликом мимо)."""
     if not WIN:

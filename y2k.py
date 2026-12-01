@@ -19,12 +19,12 @@ import random
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainterPath, QPen, QPixmap,
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
                            QRadialGradient)
 
 from i18n import _tr
 
-STYLES = ("normal", "chrome", "lagoon", "aqua", "memory", "newyear")
+STYLES = ("normal", "chrome", "lagoon", "aqua", "memory", "newyear", "maslenitsa")
 TIMEOUTS = (60, 300, 600)
 UNDER = 150.0            # насколько глубоко «под стол» уезжают вещи
 LAMP_SPEEDS = (.23, .31, .17, .27)   # скорости пузырей в лава-лампе
@@ -41,14 +41,43 @@ GRIP = {
     "mkb": ((86, 391, "top", 0), (316, 382, "top", 0)),
     "mtab": ((104, 404, "top", 0), (228, 364, "top", 0)),
 }
+GRIP["folkdesk"] = GRIP["desk"]
+# 3.1 Масленица: балалайка лежит наискосок, (0, 0) — середина корпуса; картинка folkbalalaika нарисована стоя,
+# её центр корпуса — точка (100, 322) в рамке 200×420
+BAL = (180.0, 380.0, 52.0)
+
+
+def bal_pt(lx, ly):
+    a = math.radians(BAL[2])
+    return (BAL[0] + 1.2 * (lx * math.cos(a) - ly * math.sin(a)), BAL[1] + 1.2 * (lx * math.sin(a) + ly * math.cos(a)))
+
+
+_SP, _NP = bal_pt(-2, 6), bal_pt(0, -140)
+GRIP["folkbalalaika"] = ((_SP[0] - 2, _SP[1] - 6, "folk", -40), (_NP[0] + 2, _NP[1] - 4, "folk", 168))   # 3.2: на грифе пальчики вверх
+FOLK_HATS = ("ochelye", "venok", "kartuz")
 REST = {"lagoon": ((140, 398, "top", 0), (316, 382, "top", 0))}
 
 SETS = {"normal": ("desk",), "chrome": ("deck",), "lagoon": ("lava", "glasskb"), "aqua": ("imac",), "memory": ("mkb",),
-        "newyear": ("desk",)}
+        "newyear": ("desk",), "maslenitsa": ("folkdesk",)}
 # 2.28: огоньки гирлянды на ёлочке (x, y, цвет) — в координатах 440, как картинка xmas_tree
 TREE_LAMPS = ((34.0, 330.0, 0), (44.1, 333.4, 1), (54.4, 329.1, 2), (25.4, 352.1, 3), (38.2, 356.4, 0), (51.0, 355.5, 1),
               (62.0, 350.4, 2), (20.4, 370.8, 1), (32.2, 375.1, 2), (45.9, 375.9, 3), (59.5, 373.4, 0), (69.7, 367.4, 1))
 LAMP_COLORS = ((255, 90, 90), (255, 211, 77), (90, 209, 255), (125, 255, 138))
+
+
+def _smooth(pts, closed=False):
+    """Catmull-Rom → кубические кривые (для рукавов Масленицы)."""
+    n = len(pts)
+    path = QPainterPath(QPointF(*pts[0]))
+    for i in range(n if closed else n - 1):
+        p0 = pts[(i - 1) % n] if (closed or i > 0) else pts[i]
+        p1, p2 = pts[i], pts[(i + 1) % n]
+        p3 = pts[(i + 2) % n] if (closed or i + 2 < n) else p2
+        path.cubicTo(QPointF(p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6),
+                     QPointF(p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6), QPointF(*p2))
+    if closed:
+        path.closeSubpath()
+    return path
 
 
 def sm(x):
@@ -88,6 +117,8 @@ class Y2K:
         self.robot = 0.0                       # 2.19 T-Memory: робот рядом, пока играет музыка
         self.xhat = 1.0 if self.style == "newyear" else 0.0     # 2.28: новогодний наряд (колпак / рожки / шарф)
         self.xkind = self._outfit()
+        self.mhat = 0.0                        # 3.1 Масленица: очелье / венок / картуз под музыку
+        self.mkind = self._folk_hat()
         self.hp = self.neck = self.buds = 0.0
         self.glasses = 1.0 if self.style == "chrome" else 0.0
         self.last_music = 0.0
@@ -113,11 +144,35 @@ class Y2K:
             return ("mtab",)                       # T-Memory: под музыку — планшет со слоником
         if st == "newyear" and self.music_active(now) and getattr(self.cat, "xmas_tree", True):
             return ("desk", "xtree")               # 2.28: под музыку — достаёт из-под стола ёлочку
+        if st == "maslenitsa" and self.cat.maslenitsa_music and self.music_active(now):
+            return ("folkbalalaika",)
         return SETS[st]
 
     def _outfit(self):
         k = getattr(self.cat, "xmas_outfit", "hat")
         return k if k in ("hat", "antlers", "scarf") else "hat"
+
+    def _folk_hat(self):
+        k = getattr(self.cat, "maslenitsa_hat", "ochelye")
+        return k if k in FOLK_HATS else None
+
+    def _folk_hat_want(self, now):
+        """Убор надевает, когда убирает стол под балалайку; снимает, когда балалайку уносит."""
+        if self.style != "maslenitsa" or self.clear or self._folk_hat() is None:
+            return False
+        if not getattr(self.cat, "maslenitsa_music", True):
+            return self.music_active(now)
+        bal = ("folkbalalaika",)
+        if self.swap is not None:
+            return self.swap[2] == bal
+        return self.props == bal
+
+    def folk_outfit(self):
+        """Наряд: 'white' / 'red' или None — без наряда (и в других стилях)."""
+        if self.style != "maslenitsa" or self.clear:          # 3.2: «Обо мне» — наряд тоже снимает
+            return None
+        o = getattr(self.cat, "maslenitsa_outfit", "white")
+        return o if o in ("white", "red") else None
 
     hp_style = "chrome"
     hp_rising = False
@@ -173,6 +228,11 @@ class Y2K:
         self.xhat += max(-dt / 0.35, min(dt / 0.7, x_want - self.xhat))
         if self.xhat <= 0.001 and kind != self.xkind:
             self.xkind = kind
+        kind = self._folk_hat()
+        m_want = 1.0 if (self._folk_hat_want(now) and kind == self.mkind) else 0.0
+        self.mhat += max(-dt / 0.35, min(dt / 0.7, m_want - self.mhat))
+        if self.mhat <= 0.001 and kind != self.mkind:
+            self.mkind = kind
         r_want = 1.0 if (self.props == ("mtab",) and self.swap is None) else 0.0
         self.robot += max(-dt / 0.6, min(dt / 0.9, r_want - self.robot))
         self.buds += max(-dt / 0.4, min(dt / 0.5, buds_want - self.buds))
@@ -210,6 +270,10 @@ class Y2K:
             elif self.style == "aqua" and self.buds > .5:
                 dy -= 2 * self.buds
                 tilt += 3.5 * math.sin(now * 2.4) * self.buds
+        if self.props == ("folkbalalaika",) and self.swap is None and self.playing:
+            beat = now * 2 * math.pi * 1.1                 # качает головой в такт перебору
+            dy -= 2.2 * abs(math.sin(beat))
+            tilt += 4.0 * math.sin(beat / 2)
         if self.props == ("mtab",) and self.swap is None:
             dy += 3                                     # смотрит на слоника
             tilt += 2.2 * math.sin(now * 2 * math.pi / 2.6)
@@ -225,6 +289,8 @@ class Y2K:
             return "happy"
         if self.props == ("mtab",):                     # гладит слоника — довольно жмурится
             return "happy"
+        if self.props == ("folkbalalaika",):            # играет на балалайке — жмурится от удовольствия
+            return "closed"
         return None
 
     def look_override(self, now):
@@ -297,6 +363,9 @@ class Y2K:
                 p.restore()
             else:
                 self._pix(p, name, -60 * (1 - e), min(1.0, self.xhat * 2.2))
+        if self.mhat > 0.001 and self.mkind:                 # 3.1: опускается сверху, как новогодний колпак
+            e = 1 - (1 - self.mhat) ** 3
+            self._pix(p, "folk_hat_" + self.mkind, -60 * (1 - e), min(1.0, self.mhat * 2.2))
         if self.buds > 0.001:
             e = 1 - (1 - self.buds) ** 3
             r = self.rc.get("buds")
@@ -359,12 +428,21 @@ class Y2K:
             press = 3 if (self.playing and beat < .2) or now < self.scratch_until or self.cat.typing_now(now) else 0
             hl = (hl[0] + scr, hl[1], hl[2], 0)
             hr = (hr[0], hr[1] + press, hr[2], 0)
-        elif key in ("imac", "lagoon", "desk"):
+        elif key in ("imac", "lagoon", "desk", "folkdesk"):
             if self.cat.typing_now(now):
                 hr = (hr[0], hr[1] + 2.5, hr[2], 0)
         if key in ("imac", "mkb"):
             mouse = self._styled_mouse(key, now - self.cat.click_t < 0.12)
             hl = (mouse.x() + 2, mouse.y() - 12, "top", 0)
+        if key == "folkbalalaika" and self.playing:
+            u = math.sin(now * 2 * math.pi * 2.2)               # перебор: лапка ходит вдоль струн
+            a = math.radians(BAL[2])
+            hl = (hl[0] - 1.2 * math.sin(a) * 5 * u, hl[1] + 1.2 * math.cos(a) * 5 * u, hl[2], hl[3] - 6 * u)
+            w = 0.5 + 0.5 * math.sin(now * 2 * math.pi * 0.55)  # левая лапа переставляет пальцы по грифу
+            hr = (hr[0] + 3 * w, hr[1] - 2.4 * w, hr[2], hr[3])
+        if key == "folkdesk":
+            mouse = self._maslenitsa_mouse()
+            hl = (mouse.x() + 2, mouse.y() - 12 + (2.5 if now - self.cat.click_t < 0.12 else 0), "top", 0)
         if key == "mtab":                       # правая лапа гладит слоника по спинке туда-обратно
             u = math.sin(now * 2 * math.pi / 1.8)
             hr = (hr[0] + 24 * u, hr[1] - 3 * abs(u), hr[2], 0)
@@ -391,6 +469,10 @@ class Y2K:
                     cat._desk(p, typing)
                 else:
                     self._desk_normal(p, dy, typing)
+            elif name == "folkdesk":
+                self._maslenitsa_desk(p, dy, typing, clicking)
+            elif name == "folkbalalaika":
+                self._balalaika(p, dy)
             elif name == "deck":
                 self._deck(p, now, dy)
             elif name == "imac":
@@ -411,13 +493,16 @@ class Y2K:
                 self._mtab(p, now, dy)
             elif name == "xtree":
                 self._xtree(p, now, dy)
+        outfit = self.folk_outfit()
+        if outfit and "folkbalalaika" not in self.shown():
+            self._pix(p, "folk_tassels_" + outfit)        # кисти кушака висят перед столом
         hl, hr, _ = self.hands(now)
         if follow_mouse:
             cat._left_arm(p, clicking)
         else:
             self._hand(p, SHL, hl, 40)
         delegate = now < cat.wave_until or (an and cat._antic_paw(now, *an) is not None)
-        if delegate and self.swap is None:
+        if delegate and self.swap is None and self.props != ("folkbalalaika",):
             right_arm(p)
         else:
             self._hand(p, SHR, hr, 38)
@@ -435,7 +520,8 @@ class Y2K:
 
     def _hand(self, p, sh, h, w):
         x, y, kind, ang = h
-        self.cat._arm(p, sh, QPointF(x, y - 6), w)
+        end = QPointF(x, y - 6)
+        self.cat._arm(p, sh, end, w)                  # в Масленицу cat._arm рисует рукав (draw_sleeve)
         if kind == "side":
             p.save()
             p.translate(x, y)
@@ -443,8 +529,83 @@ class Y2K:
             p.scale(0.9, 0.9)
             self.cat._paw(p, QPointF(0, 0))
             p.restore()
+        elif kind == "folk":                          # лапа на балалайке: наклонена вдоль струн / грифа
+            p.save()
+            p.translate(x, y)
+            p.rotate(ang)
+            self.cat._paw(p, QPointF(0, 0))
+            p.restore()
         else:
             self.cat._paw(p, QPointF(x, y))
+
+    # ---------- Масленица (3.1): рукава ----------
+    def sleeves(self):
+        return self.folk_outfit() is not None
+
+    def draw_sleeve(self, p, a, b, width):
+        """Рукав косоворотки по оси плечо→запястье: ширина как у лапы, плечо без обводки (сливается с рубахой),
+        мягкая тень снизу, одна складка и узкая манжета у самой лапки."""
+        red = self.folk_outfit() == "red"
+        base = QColor("#a91d2c" if red else "#f6eddc")
+        shade = QColor("#86121f" if red else "#e2d3b8")
+        trim = QColor("#f3e3c3" if red else "#b0182c")
+        trim_d = QColor("#a8691c" if red else "#7e1020")
+        emb = QColor("#7e1020" if red else "#d89a2b")
+        w = width / 2 + 2.0
+        ax, ay, bx, by = a.x(), a.y(), b.x(), b.y()
+        L = math.hypot(bx - ax, by - ay) or 1.0
+        ux, uy = (bx - ax) / L, (by - ay) / L
+        nx, ny = -uy, ux
+        prof = ((0.0, w + 1.0), (0.5, w + 2.4), (0.86, w + 1.2), (1.0, w - 0.4))
+
+        def wid(t):
+            for (t0, a0), (t1, a1) in zip(prof, prof[1:]):
+                if t0 <= t <= t1:
+                    return a0 + (a1 - a0) * (t - t0) / (t1 - t0)
+            return prof[-1][1]
+
+        def pt(t, k):
+            ww = wid(t) * k
+            return (ax + ux * L * t + nx * ww, ay + uy * L * t + ny * ww)
+
+        ts = [i / 10 for i in range(11)]
+        top = [pt(t, 1) for t in ts]
+        bot = [pt(t, -1) for t in ts]
+        cap = [(ax - ux * w * 0.6 * math.sin(k * math.pi / 8) + nx * w * math.cos(k * math.pi / 8),
+                ay - uy * w * 0.6 * math.sin(k * math.pi / 8) + ny * w * math.cos(k * math.pi / 8)) for k in range(1, 8)]
+        end = (ax + ux * (L + w * 0.35), ay + uy * (L + w * 0.35))
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.setBrush(base)
+        p.drawPath(_smooth(top + [end] + bot[::-1] + cap[::-1], closed=True))
+        p.setBrush(Qt.NoBrush)
+        sh = QColor(shade)
+        sh.setAlphaF(0.55)
+        p.setPen(QPen(sh, 7, Qt.SolidLine, Qt.RoundCap))
+        p.drawPath(_smooth([(x + nx * 3.5, y + ny * 3.5) for x, y in bot[1:]]))
+        p1, p2 = pt(0.5, -0.2), pt(0.66, 0.35)
+        fold = QPainterPath(QPointF(*p1))
+        fold.quadTo(QPointF((p1[0] + p2[0]) / 2 + ux * 4, (p1[1] + p2[1]) / 2 + uy * 4), QPointF(*p2))
+        p.setPen(QPen(shade, 1.5, Qt.SolidLine, Qt.RoundCap))
+        p.drawPath(fold)
+        p.setPen(QPen(QColor("#3f3a39"), 2.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPath(_smooth(top[1:] + [end] + bot[::-1][:-1]))
+        t0, t1 = 1 - 10 / L, 1 - 2.5 / L
+        if t0 > 0.3:
+            cuff = QPainterPath(QPointF(*pt(t0, 1.02)))
+            for q in (pt(t1, 1.02), pt(t1, -1.02), pt(t0, -1.02)):
+                cuff.lineTo(QPointF(*q))
+            cuff.closeSubpath()
+            p.setPen(QPen(trim_d, 1.1, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(trim)
+            p.drawPath(cuff)
+            p.setPen(QPen(emb, 1.0, Qt.SolidLine, Qt.RoundCap))
+            tm = (t0 + t1) / 2
+            for k in (-0.55, 0.0, 0.55):
+                cx, cy = pt(tm, k)
+                p.drawLine(QPointF(cx - 1.5, cy - 1.5), QPointF(cx + 1.5, cy + 1.5))
+                p.drawLine(QPointF(cx + 1.5, cy - 1.5), QPointF(cx - 1.5, cy + 1.5))
+        p.restore()
 
     # ---------- Новогодний (2.28) ----------
     def _xtree(self, p, now, dy):
@@ -784,6 +945,86 @@ class Y2K:
         p.restore()
 
     # ---------- реквизит ----------
+    def draw_maslenitsa_outfit(self, p, dy=0.0):
+        """Косоворотка поверх тела: двигается вместе с ним (дыхание, смех)."""
+        o = self.folk_outfit()
+        if o:
+            self._pix(p, "folk_shirt_" + o, dy)
+
+    def _maslenitsa_mouse(self):
+        """Мышь ходит только по левой части коврика — справа на нём стоят блины."""
+        mouse = self.cat._mouse_pos()
+        return QPointF(max(38, min(88, mouse.x())), max(392, min(414, mouse.y())))
+
+    def _maslenitsa_desk(self, p, dy, typing, clicking):
+        cat = self.cat
+        treats = getattr(cat, "maslenitsa_treats", True)
+        if treats:
+            self._pix(p, "folksamovar", dy)
+        self._pix(p, "folkpad", dy)
+        if treats:
+            self._pix(p, "folkblini", dy)
+        p.save()
+        p.translate(0, dy)
+        # клавиатура: брусничный корпус, золотой кант, кремовые клавиши, золотой пробел
+        frame = QRectF(172, 372, 262, 62)
+        g = QLinearGradient(frame.topLeft(), frame.bottomLeft())
+        g.setColorAt(0, QColor("#a51c30"))
+        g.setColorAt(1, QColor("#7a1122"))
+        p.setPen(QPen(QColor("#7e1020"), 2))
+        p.setBrush(g)
+        p.drawRoundedRect(frame, 10, 10)
+        p.setPen(QPen(QColor("#d89a2b"), 1.2))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(176.5, 376.5, 253, 53), 7, 7)
+        lit = {v[0] for v in list(cat.held.values())}
+        if typing:
+            lit.add(cat.key_idx)
+        lit = {i % 40 for i in lit}
+        p.setPen(Qt.NoPen)
+        for row in range(4):
+            for col in range(10):
+                if row == 3 and 3 <= col <= 6:
+                    continue
+                x, y = 182 + col * 24.5 + row * 3, 379 + row * 13.5
+                p.setBrush(QColor("#d9b88a"))
+                p.drawRoundedRect(QRectF(x, y + 1.6, 20, 10.5), 2.5, 2.5)
+                p.setBrush(QColor("#ffd877" if row * 10 + col in lit else "#fff4dd"))
+                p.drawRoundedRect(QRectF(x, y, 20, 10), 2.5, 2.5)
+        sx, sy = 182 + 3 * 24.5 + 9, 379 + 3 * 13.5
+        space_lit = any(i in lit for i in (33, 34, 35, 36))
+        p.setBrush(QColor("#a8691c"))
+        p.drawRoundedRect(QRectF(sx, sy + 1.6, 93, 10.5), 3, 3)
+        p.setBrush(QColor("#ffe08f" if space_lit else "#f4c95d"))
+        p.drawRoundedRect(QRectF(sx, sy, 93, 10), 3, 3)
+        p.setBrush(QColor("#b0182c"))
+        p.drawEllipse(QPointF(sx + 46.5, sy + 5), 2.6, 2.6)
+        # мышка: красная, с золотым завитком
+        m = self._maslenitsa_mouse() + QPointF(0, 2.5 if clicking else 0)
+        mr = QRectF(m.x() - 18, m.y() - 23, 36, 46)
+        p.setPen(QPen(QColor("#7e1020"), 1.8))
+        p.setBrush(QColor("#b0182c"))
+        p.drawRoundedRect(mr, 17, 20)
+        p.setPen(QPen(QColor("#7e1020"), 1.4))
+        p.drawLine(QPointF(m.x(), m.y() - 22), QPointF(m.x(), m.y() - 6))
+        curl = QPainterPath(QPointF(m.x() - 8, m.y() + 4))
+        curl.quadTo(QPointF(m.x(), m.y() - 4), QPointF(m.x() + 8, m.y() + 4))
+        curl.quadTo(QPointF(m.x(), m.y() + 12), QPointF(m.x() - 8, m.y() + 4))
+        p.setPen(QPen(QColor("#f4c95d"), 1.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(curl)
+        p.restore()
+
+    def _balalaika(self, p, dy):
+        pm = self.px.get("folkbalalaika")
+        if pm is None or pm.isNull() or dy > UNDER - 2:
+            return
+        p.save()
+        p.translate(BAL[0], BAL[1] + dy)
+        p.rotate(BAL[2] - 14 * (dy / UNDER))          # поднимается из-под стола и ложится наискосок
+        p.drawPixmap(QRectF(-100, -322, 200, 420), pm, QRectF(pm.rect()))
+        p.restore()
+
     def _desk_normal(self, p, dy, typing):
         p.save()
         p.translate(0, dy)

@@ -27,7 +27,7 @@ except Exception:                                   # pragma: no cover
     def _log(*a):
         pass
 
-UA = {"User-Agent": "TimoshaDesktop/2.29.1 (desktop pet; https://t-memory.duckdns.org)"}
+UA = {"User-Agent": "TimoshaDesktop/3.2 (desktop pet; https://t-memory.duckdns.org)"}
 
 # ---------------- коды погоды WMO → вид ----------------
 KINDS = {0: "clear", 1: "partly", 2: "partly", 3: "cloudy", 45: "fog", 48: "fog",
@@ -549,6 +549,10 @@ def _pal(st):
         return dict(neon=False, sun=QColor("#ffe27a"), ray=QColor("#ffcf4a"), moon=QColor("#fff6c8"), star=QColor("#ffffff"),
                     cloud=QColor("#ffffff"), edge=QColor("#7fc8f0"), cloud2=QColor("#d6efff"), rain=QColor("#bfeaff"),
                     snow=QColor("#ffffff"), bolt=QColor("#ffd84a"), fog=QColor("#d6efff"), gloss=True)
+    if st == "maslenitsa":                 # 3.1: лён, золото и красная кромка
+        return dict(neon=False, sun=QColor("#f6c14a"), ray=QColor("#d98e1f"), moon=QColor("#f6d27a"), star=QColor("#e9ad3e"),
+                    cloud=QColor("#fffaf0"), edge=QColor("#b0182c"), cloud2=QColor("#f4e7cf"), rain=QColor("#c9505c"),
+                    snow=QColor("#ffffff"), bolt=QColor("#f4c95d"), fog=QColor("#d9bf93"), folk=True)
     dark = T.dark
     return dict(neon=False, sun=QColor("#ffc65a"), ray=QColor("#ffb347"), moon=QColor("#ffe6a8"),
                 star=QColor("#fff2c4" if dark else "#f0c46a"),
@@ -567,6 +571,19 @@ def _neon_stroke(p, path, col, w):
 
 
 def _sun(p, c, r, t, pal, s):
+    if pal.get("folk"):                    # 3.1: солнышко-оберег с восемью лучами, медленно поворачивается
+        p.save()
+        g = QRadialGradient(c, r * 2.1)
+        gc = QColor(pal["sun"]); gc.setAlphaF(0.32)
+        g0 = QColor(pal["sun"]); g0.setAlphaF(0.0)
+        g.setColorAt(0.4, gc); g.setColorAt(1, g0)
+        p.setPen(Qt.NoPen); p.setBrush(QBrush(g))
+        p.drawEllipse(c, r * 2.1, r * 2.1)
+        p.translate(c)
+        p.rotate(t * 8.0)
+        skin.draw_folk_sun(p, QPointF(0, 0), r * 1.75, None, disk=True)
+        p.restore()
+        return
     p.save()
     if pal["neon"]:
         circ = QPainterPath(); circ.addEllipse(c, r, r)
@@ -1013,6 +1030,10 @@ class WeatherPanel(ui.Pinnable, Card):
             p.setPen(QPen(QColor("#8fe9ff"), 1.3))
             p.setBrush(Qt.NoBrush)
             p.drawPath(path)
+        elif st == "maslenitsa":              # 3.1: льняная плашка с красной кромкой и вышитой каймой
+            p.setPen(QPen(QColor(176, 24, 44, 150), 1.2))
+            p.setBrush(QColor(255, 250, 240, 200))
+            p.drawPath(path)
         else:
             bg = QColor(T.accent_soft)
             if skin.styled():
@@ -1028,6 +1049,9 @@ class WeatherPanel(ui.Pinnable, Card):
         if st == "memory":
             p.setPen(QPen(QColor(143, 233, 255, 110), 1.2))
             p.setBrush(QColor(143, 233, 255, 14))
+        elif st == "maslenitsa":
+            p.setPen(QPen(QColor(216, 154, 43, 150), 1.2))
+            p.setBrush(QColor(255, 247, 228, 190))
         elif skin.styled():
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(255, 255, 255, 30 if st != "aqua" else 60))

@@ -1,3 +1,4 @@
+Шрифт Lora (c) 2011 The Lora Project Authors (https://github.com/cyrealtype/Lora-Cyrillic) — SIL Open Font License 1.1 (текст ниже), стиль «Масленица».
 Шрифты Tektur (c) 2023 The Tektur Project Authors, Jura (c) The Jura Project Authors и JetBrains Mono (c) 2020 The
 JetBrains Mono Project Authors — тоже SIL Open Font License 1.1 (текст ниже). Сделаны статичные начертания SemiBold / Medium.
 

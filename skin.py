@@ -8,9 +8,9 @@ import math, os, time
 
 from PySide6.QtCore import Qt, QTimer, QPointF, QRectF
 from PySide6.QtGui import (QColor, QPen, QBrush, QPainterPath, QLinearGradient, QRadialGradient,
-                           QConicalGradient, QGradient, QFont, QFontDatabase, QPainter)
+                           QConicalGradient, QGradient, QFont, QFontDatabase, QPainter, QPixmap)
 
-NAMES = ("normal", "chrome", "lagoon", "aqua", "memory", "newyear")      # 2.28: + Новогодний
+NAMES = ("normal", "chrome", "lagoon", "aqua", "memory", "newyear", "maslenitsa")      # 2.28: + Новогодний
 CUR = {"name": "normal", "bg": "full"}       # bg: full / calm / off
 
 
@@ -71,6 +71,16 @@ PALETTES = {
                     btn_bg="#13264a", btn_bg_h="#1a3260", neutral_edge="#34507f", neutral_edge_h="#5577b0",
                     err_bg="#3e2236", err_fg="#ffb3c4", code_bg="#060d1c", code_fg="#e8f0ff", shadow="#000000"),
 }
+PALETTES["maslenitsa"] = dict(
+    bg="#fff3dc", edge="#c7995d", ink="#581522", text="#651d2c", body="#58262c", muted="#814b42",
+    hint="#8e5747", soft="#f9e4c4", soft2="#f3d9b2", field="#fff8e9", line="#e5c7a2",
+    track="#ead0a9", tog_off="#dfc5a5", mic_bg="#f7dec0", mic_fg="#7f2031", icon="#7f2031",
+    cloud_icon="#8b2332", scroll="#c69065", chip_bg="#f7dfb3", chip_fg="#772233",
+    seg_on="#f3d7ac", seg_off="#8b4e43", knob="#fff8e5", artist="#815243",
+    danger="#a01830", danger_edge="#c77c82", danger_edge_h="#ab4656", danger_bg_h="#f9dfe0",
+    btn_bg="#fae8c9", btn_bg_h="#f5d6a5", neutral_edge="#d4aa7e", neutral_edge_h="#b08659",
+    err_bg="#fae0dc", err_fg="#891e33", code_bg="#f6e5cb", code_fg="#662435", shadow="#733b30",
+)
 # основной, тёмный, цвет текста на основном
 ACCENT = {"chrome": ("#7ff0ff", "#9fc4ff", "#0b1426"),
           "lagoon": ("#ff8fb1", "#ff7aa8", "#2b0f1c"),
@@ -88,6 +98,10 @@ REVEAL = {"chrome": ("#7ff0ff", "#b28bff"), "lagoon": ("#ff8fb1", "#5ff3e6"), "a
           "memory": ("#8fe9ff", "#5fd2f0"), "newyear": ("#ffd34d", "#ff7a7a")}
 
 
+ACCENT["maslenitsa"] = ("#a12339", "#7d1429", "#fff5e3")
+ACCENT_SOFT["maslenitsa"] = ("#f7d8b8", "#f0bf99", "#f7daa8")
+REVEAL["maslenitsa"] = ("#ffd56a", "#e0a020")      # 3.2: подсветка и край — золотые
+
 # ---------------- шрифты ----------------
 # Шрифты стилей лежат в assets/fonts (OFL: Exo 2, Comfortaa, Nunito, Michroma, Varela Round).
 # Если их нет — берём похожие шрифты Windows.
@@ -96,13 +110,18 @@ DISPLAY = {"chrome": ["Exo 2", "Bahnschrift", "Segoe UI Semibold"],
            "aqua": ["Nunito", "Trebuchet MS", "Segoe UI"],
            "memory": ["Tektur", "Bahnschrift", "Consolas"],
            "newyear": ["Nunito", "Comfortaa", "Segoe UI"]}
+DISPLAY["maslenitsa"] = ["Lora", "PT Serif", "Georgia"]     # 3.1: Lora (OFL) лежит в assets/fonts
 _fonts_loaded = []
+
+
+ASSETS = [""]          # 3.1: папка assets (для картинок узоров Масленицы)
 
 
 def load_fonts(folder):
     if _fonts_loaded:
         return
     _fonts_loaded.append(True)
+    ASSETS[0] = os.path.dirname(folder)
     try:
         for f in sorted(os.listdir(folder)):
             if f.lower().endswith((".ttf", ".otf")):
@@ -283,6 +302,8 @@ def cloud_fill(rect, alpha=1.0):
         for at, c in ((0, "#10292f"), (1, "#071316")):
             col = QColor(c); col.setAlphaF(0.96 * alpha); g.setColorAt(at, col)
         return QBrush(g)
+    if n == "maslenitsa":
+        return _grad(rect, ((0, "#fff8e8"), (1, "#f1d7ad")))
     if n == "newyear":                    # 2.28: тёмные облачка ночного неба
         g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
         for at, c in ((0, "#22406e"), (1, "#0e1f3d")):
@@ -293,7 +314,7 @@ def cloud_fill(rect, alpha=1.0):
 
 def cloud_edge(alpha=1.0):
     n = CUR["name"]
-    c = {"chrome": "#3b4352", "lagoon": "#ff8fb1", "aqua": "#ffffff", "memory": "#8fe9ff", "newyear": "#cfe2ff"}.get(n)
+    c = {"chrome": "#3b4352", "lagoon": "#ff8fb1", "aqua": "#ffffff", "memory": "#8fe9ff", "newyear": "#cfe2ff", "maslenitsa": "#a12339"}.get(n)
     if c is None:
         return None
     col = QColor(c)
@@ -304,6 +325,8 @@ def cloud_edge(alpha=1.0):
 def cloud_gloss(p, path, rect, alpha=1.0):
     """Блик сверху облачка: хром — полоса, аква — гелевый пузырь, лагуна — неоновая кромка."""
     n = CUR["name"]
+    if n == "maslenitsa":                 # 3.1: облачко спокойное — внутри ничего не летает
+        return
     if n == "newyear":
         snow_cap(p, path, rect, alpha)
         return
@@ -422,7 +445,7 @@ def _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player=False):
     m = motion()
     t = now * (m if m > 0 else 0.0)
     fn = {"chrome": _bg_chrome, "lagoon": _bg_lagoon, "aqua": _bg_aqua, "memory": _bg_memory,
-          "newyear": _bg_newyear}[n]
+          "newyear": _bg_newyear, "maslenitsa": _bg_maslenitsa}[n]
     p.save()
     p.setClipPath(path)
     NO_OBJ[0] = not objects
@@ -475,6 +498,11 @@ def _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player=False):
         p.setPen(QPen(QColor(143, 233, 255, 235), 2.0))
     elif n == "newyear":
         p.setPen(QPen(QColor(207, 226, 255, 150), 1.5))
+    elif n == "maslenitsa":                   # 3.2: край переливается золотом
+        cg = QConicalGradient(rect.center(), (now * 30) % 360 if m > 0 else 30)
+        for at, c in ((0, "#e0a020"), (0.25, "#fff1c4"), (0.5, "#c9851e"), (0.75, "#f6c14a"), (1, "#e0a020")):
+            cg.setColorAt(at, QColor(c))
+        p.setPen(QPen(QBrush(cg), 1.8))
     else:
         p.setPen(QPen(QColor(255, 255, 255, 170), 1.6))
     p.drawPath(path)
@@ -748,6 +776,155 @@ def _bg_memory(p, r, t, m, mini, layer="all"):
             y += 3.0
     if layer != "base" and not NO_OBJ[0]:
         _memory_paws(p, r, t, mini)
+
+
+def _sun_ray(r0, r1, w):
+    """Луч-лепесток: широкий у диска, острый на конце, края чуть выгнуты."""
+    ray = QPainterPath(QPointF(-w, -r0))
+    ray.cubicTo(QPointF(-w * 1.15, -(r0 + (r1 - r0) * 0.45)), QPointF(-w * 0.35, -(r0 + (r1 - r0) * 0.8)), QPointF(0, -r1))
+    ray.cubicTo(QPointF(w * 0.35, -(r0 + (r1 - r0) * 0.8)), QPointF(w * 1.15, -(r0 + (r1 - r0) * 0.45)), QPointF(w, -r0))
+    ray.closeSubpath()
+    return ray
+
+
+def draw_folk_sun(p, center, radius, color, disk=True, hover=False):
+    """3.1: солнышко как в макете — восемь острых лучей-лепестков и светлый диск с золотым ободком."""
+    p.save()
+    p.translate(center)
+    r = radius
+    grad = QLinearGradient(QPointF(0, -r), QPointF(0, r))
+    grad.setColorAt(0, QColor("#f6c14a" if not hover else "#ffcc5c"))
+    grad.setColorAt(1, QColor("#d98e1f" if not hover else "#e79a28"))
+    edge = QPen(QColor("#b9771a"), max(1.0, r * 0.03))
+    edge.setJoinStyle(Qt.RoundJoin)
+    p.setPen(edge)
+    p.setBrush(QBrush(grad))
+    ray = _sun_ray(r * 0.46, r, r * 0.17)
+    for i in range(8):
+        p.drawPath(ray)
+        p.rotate(45)
+    if disk:
+        d = r * 0.5
+        dg = QRadialGradient(QPointF(-d * 0.25, -d * 0.3), d * 1.3)
+        dg.setColorAt(0, QColor("#fff6cf"))
+        dg.setColorAt(0.6, QColor("#fbe3a0" if not hover else "#fde9ae"))
+        dg.setColorAt(1, QColor("#f1c15c"))
+        p.setPen(QPen(QColor("#d8992b"), max(1.4, r * 0.06)))
+        p.setBrush(QBrush(dg))
+        p.drawEllipse(QPointF(), d, d)
+        p.setPen(QPen(QColor(255, 255, 255, 120), max(1.0, r * 0.025)))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(), d * 0.84, d * 0.84)
+    p.restore()
+
+
+_FOLK_PX = {}
+_FOLK_SC = {}
+
+
+def _folk_px(name):
+    pm = _FOLK_PX.get(name)
+    if pm is None:
+        pm = QPixmap(os.path.join(ASSETS[0], "folk", name + ".png")) if ASSETS[0] else QPixmap()
+        _FOLK_PX[name] = pm
+    return pm
+
+
+def _folk_scaled(name, w, h):
+    """Картинка узора, заранее уменьшенная до нужных пикселей (мелкие детали не рассыпаются на «лесенку»)."""
+    w, h = max(1, int(round(w))), max(1, int(round(h)))
+    key = (name, w, h)
+    pm = _FOLK_SC.get(key)
+    if pm is None:
+        src = _folk_px(name)
+        if src.isNull():
+            return src
+        pm = src.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        if len(_FOLK_SC) > 120:
+            _FOLK_SC.clear()
+        _FOLK_SC[key] = pm
+    return pm
+
+
+def _dev_scale(p):
+    try:
+        tr = p.deviceTransform()
+        return max(0.5, math.hypot(tr.m11(), tr.m12()))
+    except Exception:
+        return 1.0
+
+
+def folk_band(p, r, h, wide=False):
+    """Полоса вышивки крестом вдоль низа прямоугольника r высотой h (бесшовная плитка)."""
+    name = "folk_band" if wide else "folk_band_thin"
+    src = _folk_px(name)
+    if src.isNull() or h <= 0:
+        return
+    k = _dev_scale(p)
+    tw = h * src.width() / src.height()
+    pm = _folk_scaled(name, tw * k, h * k)
+    x = r.left()
+    y = r.bottom() - h
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setClipRect(r)
+    while x < r.right():
+        p.drawPixmap(QRectF(x, y, tw, h), pm, QRectF(pm.rect()))
+        x += tw
+    p.restore()
+
+
+# узоры, которые плывут по фону: (картинка, доля размера)
+_FOLK_SUNS = (("folk_sun", 1.0), ("folk_rosette", 0.9))
+_FOLK_SIGNS = (("folk_star", 0.7), ("folk_field", 0.8), ("folk_rhomb", 0.95))
+_FOLK_TILE = (420.0, 340.0)        # узоры живут в плитке постоянного размера — окно тянут, а они не прыгают
+
+
+def _bg_maslenitsa(p, r, t, m, mini, layer="all"):
+    """3.1: лён, тёплое солнце в углу и вышитая кайма внизу; по фону, как рыбки в Лагуне, плывут солнышки,
+    розетки, звёзды и ромбы — три слоя на разной скорости. Неподвижный слой кешируется."""
+    if layer != "anim":
+        p.fillRect(r, _grad(r, ((0, "#fffaf0"), (1, "#f5e8cf"))))
+        g = QRadialGradient(QPointF(r.right() - r.width() * 0.1, r.y() + r.height() * 0.05), max(60.0, r.width() * 0.55))
+        g.setColorAt(0, QColor(255, 231, 163, 90))
+        g.setColorAt(1, QColor(255, 231, 163, 0))
+        p.fillRect(r, QBrush(g))
+    if layer != "base" and r.height() > 60:      # кайму рисуем поверх кеша — при растягивании окна она не плывёт
+        folk_band(p, r.adjusted(12, 0, -12, -3), 7 if mini else 9)
+    if layer == "base" or m <= 0 or NO_OBJ[0]:
+        return
+    kind = CUR.get("maslenitsa_bg", "all")
+    pool = _FOLK_SUNS if kind == "suns" else _FOLK_SIGNS if kind == "signs" else _FOLK_SUNS + _FOLK_SIGNS
+    calm = CUR["bg"] == "calm"
+    count = (3 if mini else 4) if calm else (6 if mini else 10)
+    TW, TH = _FOLK_TILE
+    k = _dev_scale(p)
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    for i in range(count):
+        lay = 0 if calm else i % 3            # 0 — дальний, крупный и бледный; 2 — ближний
+        size = (46, 30, 20)[lay] * (0.75 if mini else 1.0)
+        speed = (5.0, 9.0, 14.0)[lay]
+        name, kk = pool[(i * 7 + lay) % len(pool)]
+        sz = size * kk
+        pm = _folk_scaled(name, sz * k, sz * k)
+        if pm.isNull():
+            continue
+        # место в плитке зависит только от времени и номера — не от размера окна
+        tx = (((i * 0.6180339) % 1.0) * TW - t * speed) % TW
+        ty = (((i * 0.4142136) % 1.0) * TH - t * speed * 0.42) % TH
+        a = OBJ_ALPHA[mini] * (0.34, 0.48, 0.62)[lay]
+        ang = (t * (6 + lay * 4) + i * 37) % 360
+        half = sz * 0.75
+        for col in range(math.ceil((r.left() - half - tx) / TW), math.floor((r.right() + half - tx) / TW) + 1):
+            for row in range(math.ceil((r.top() - half - ty) / TH), math.floor((r.bottom() + half - ty) / TH) + 1):
+                p.save()
+                p.setOpacity(p.opacity() * a)
+                p.translate(tx + col * TW, ty + row * TH)
+                p.rotate(ang)
+                p.drawPixmap(QRectF(-sz / 2, -sz / 2, sz, sz), pm, QRectF(pm.rect()))
+                p.restore()
+    p.restore()
 
 
 def _bg_newyear(p, r, t, m, mini, layer="all"):

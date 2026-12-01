@@ -39,7 +39,7 @@ from ui import (CloudMenu, SearchBar, MusicPanel, SettingsPanel, ChatPanel, Spee
                 ReminderAlert, Confetti, ServicePicker, ServiceSettings, CropDialog, apply_theme)
 import services as S
 from reminders import Reminders, when_text
-from winsys import Hotkeys, fullscreen_app, load_keys, dump_keys
+from winsys import Hotkeys, fullscreen_app, load_keys, dump_keys, left_mouse_down
 from y2k import Y2K
 import skin
 import xmas
@@ -61,7 +61,7 @@ TRAY_BYE = (
     (_tr("Тимоша отдыхает"), _tr("Свернулся клубочком в трее. Один клик — и я снова с тобой.")),
     (_tr("Я никуда не делся!"), _tr("Сижу в трее и жду. Нажми на значок, чтобы я вернулся.")),
 )
-VERSION = "2.29.1"
+VERSION = "3.2"
 MUSIC_TALK = (                       # реплики, когда заиграла новая песня ({a} — исполнитель, {t} — название)
     _tr("О, {a}! Это я люблю 🎵"), _tr("Мур, хорошая песня 🎶"), _tr("«{t}» — отличный выбор!"), _tr("Под это и лапкой постучать можно 🎵"),
     _tr("Ммм, {a}… мурчу в такт 🎶"), _tr("Сделай погромче? 😸"), _tr("Обожаю эту! 🎵"), _tr("О, {a}! Включай ещё 🎶"),
@@ -194,6 +194,18 @@ def _flag(v, default):
 
 
 # ===================================================================
+def maslenitsa_week(now=None):
+    """Масленичная неделя: семь дней до Великого поста (Пасха по православному календарю − 55…49 дней)."""
+    import datetime
+    d = datetime.date.fromtimestamp(now if now is not None else time.time())
+    y = d.year
+    a, b, c = y % 4, y % 7, y % 19
+    dd = (19 * c + 15) % 30
+    e = (2 * a + 4 * b - dd + 34) % 7
+    easter = datetime.date(y, (dd + e + 114) // 31, (dd + e + 114) % 31 + 1) + datetime.timedelta(13)
+    return easter - datetime.timedelta(55) <= d <= easter - datetime.timedelta(49)
+
+
 class Timosha(QWidget):
     SENS = {_tr("Тихо"): 0.04, _tr("Средне"): 0.015, _tr("Чутко"): 0.006}
     VERSION = VERSION
@@ -231,17 +243,38 @@ class Timosha(QWidget):
         self.snap_corners = _flag(self.settings.value("snap_corners"), True)  # прилипать к углам экрана
         self.hover_open = _flag(self.settings.value("hover_open"), False)     # окошки при наведении на Тимошу
         self._no_save = False
+        self.player_edge_dock = _flag(self.settings.value("player_edge_dock"), True)
         self.player_free = _flag(self.settings.value("player_free"), False)   # плеер отцеплен от Тимоши
         self.amb_eq = self.settings.value("amb_eq", "bars") or "bars"          # эквалайзер в фоновом режиме плеера
         if self.amb_eq not in ("bars", "mirror", "wave", "bolt", "retro"):
             self.amb_eq = "bars"
         # стили 2.4: normal / chrome / lagoon / aqua
         self.style = self.settings.value("style", "normal") or "normal"
-        if self.style not in ("normal", "chrome", "lagoon", "aqua", "memory", "newyear"):
+        if self.style not in ui.skin.NAMES:
             self.style = "normal"
         # 2.28: Новогодний стиль и его настройки (блок «Новый год» внизу страницы «Стиль»)
         v_ = self.settings.value("xmas_show")
         self.xmas_show = True if v_ is None else _flag(v_, True)          # 2.28.1: по умолчанию включён
+        self.maslenitsa_show = _flag(self.settings.value("maslenitsa_show"), True)
+        # 3.1: наряд — белая косоворотка / красная рубаха / без наряда (раньше было «да/нет»)
+        v_ = self.settings.value("maslenitsa_outfit")
+        if v_ in ("white", "red", "none"):
+            self.maslenitsa_outfit = v_
+        else:
+            self.maslenitsa_outfit = "white" if _flag(v_, True) else "none"
+        self.maslenitsa_hat = self.settings.value("maslenitsa_hat", "ochelye") or "ochelye"
+        if self.maslenitsa_hat not in ("ochelye", "venok", "kartuz", "none"):
+            self.maslenitsa_hat = "ochelye"
+        self.maslenitsa_treats = _flag(self.settings.value("maslenitsa_treats"), True)
+        self.maslenitsa_music = _flag(self.settings.value("maslenitsa_music"), True)
+        self.maslenitsa_bg = self.settings.value("maslenitsa_bg", "all") or "all"
+        if self.maslenitsa_bg not in ("suns", "signs", "all"):
+            self.maslenitsa_bg = "all"
+        ui.skin.CUR["maslenitsa_bg"] = self.maslenitsa_bg
+        self.maslenitsa_greet = _flag(self.settings.value("maslenitsa_greet"), True)
+        self.maslenitsa_auto = _flag(self.settings.value("maslenitsa_auto"), False)
+        if self.style == "maslenitsa" and not self.maslenitsa_show:
+            self.style = "normal"
         self.xmas_outfit = self.settings.value("xmas_outfit", "hat") or "hat"
         if self.xmas_outfit not in ("hat", "antlers", "scarf"):
             self.xmas_outfit = "hat"
@@ -557,13 +590,14 @@ class Timosha(QWidget):
         self.settings.setValue("accent", self.accent)
         self.settings.setValue("opacity", self.opacity)
         for k in ("dnd", "antics", "chat_btn", "mem_suggest", "click_swap", "svc_btn", "meow", "meow_hello", "start_tray",
-                  "style_hp", "style_night", "tp_replace", "snap_corners", "hover_open", "player_free", "chat_free",
-                  "xmas_show", "xmas_snow", "xmas_balls", "xmas_tree", "xmas_greet"):
+                  "style_hp", "style_night", "tp_replace", "snap_corners", "hover_open", "player_free", "player_edge_dock", "chat_free",
+                  "xmas_show", "xmas_snow", "xmas_balls", "xmas_tree", "xmas_greet",
+                  "maslenitsa_show", "maslenitsa_treats", "maslenitsa_music", "maslenitsa_greet", "maslenitsa_auto"):
             self.settings.setValue(k, "true" if getattr(self, k) else "false")
         self.settings.setValue("music_talk", self.music_talk)
         self.settings.setValue("weather_start", bool(getattr(self, "weather_on_start", True)))
         self.settings.setValue("style", self.style)
-        for k in ("xmas_outfit", "xmas_amount", "style_prev"):       # 2.28
+        for k in ("xmas_outfit", "xmas_amount", "style_prev", "maslenitsa_outfit", "maslenitsa_hat", "maslenitsa_bg"):
             self.settings.setValue(k, getattr(self, k, ""))
         self.settings.setValue("about_seen", "true" if self.about_seen else "false")
         self.settings.setValue("tp_offered", "true" if self.tp_offered else "false")
@@ -656,6 +690,13 @@ class Timosha(QWidget):
         if self.drag_target is None:
             self.drag_timer.stop()
             return
+        if self.drag_from is not None:
+            cursor = QCursor.pos()
+            self.drag_target = cursor - self.drag_from
+            if left_mouse_down() is False:
+                self._release_drag(cursor)
+                if self.drag_target is None:
+                    return
         cur = self._drag_pos
         tgt = self._edge_limit(self.drag_target, rubber=self.drag_from is not None)
         d = QPointF(tgt) - cur
@@ -734,7 +775,7 @@ class Timosha(QWidget):
         log("прилип к углу:", best.x(), best.y())
 
     def mouseReleaseEvent(self, e):
-        if e.button() != Qt.LeftButton:
+        if e.button() != Qt.LeftButton or self.drag_from is None:
             return
         if not self.drag_moved:
             self._activity()
@@ -747,12 +788,17 @@ class Timosha(QWidget):
                     self.open_main()
             self.drag_from = None
             return
+        if self.drag_from is not None:
+            self._release_drag(e.globalPosition().toPoint())
+
+    def _release_drag(self, cursor):
+        self.drag_target = cursor - self.drag_from
         self.drag_from = None
-        if self._tray_corner(e.globalPosition().toPoint()):
+        if self._tray_corner(cursor):
             self._to_tray_smooth()
             return
         if not self.drag_timer.isActive():
-            self._snap()                         # иначе прилипнем, когда окно догонит курсор
+            self._snap()
 
     def _tray_corner(self, gp):
         """Тимошу дотащили в правый нижний угол экрана (к часам и трею)."""
@@ -797,10 +843,13 @@ class Timosha(QWidget):
         else:
             self._open_clouds()
 
+    def _music_closes_on_click(self, window):
+        return window is self.music and not window.bar_side and (window.ambient or window.follows_cat())
+
     def _popup_open(self):
         """Открыто (или как раз закрывается) обычное окошко у Тимоши — не отцепленное."""
         for w in self.popups:
-            if w.isVisible() and not getattr(w, "pinned", False):
+            if w.isVisible() and (not getattr(w, "pinned", False) or self._music_closes_on_click(w)):
                 return True
         return False
 
@@ -987,7 +1036,7 @@ class Timosha(QWidget):
 
     def _close_popups(self, smooth=False):
         for w in self.popups:
-            if w.isVisible() and not getattr(w, "pinned", False):     # закреплённый плеер не трогаем
+            if w.isVisible() and (not getattr(w, "pinned", False) or (smooth and self._music_closes_on_click(w))):
                 if smooth and hasattr(w, "float_out"):
                     w.float_out(dy=40, ms=320)           # обратная анимация открытия
                 else:
@@ -1504,7 +1553,7 @@ class Timosha(QWidget):
     def _style_tick(self, now):
         if int(now) != int(getattr(self, "_style_sec", 0)):          # раз в секунду — ночная Лагуна
             self._style_sec = now
-            if self.style_night and self.eff_style() != self.y2k.style:
+            if (self.style_night or self.maslenitsa_auto) and self.eff_style() != self.y2k.style:
                 self._apply_style(sound=False)
         pl = self.music.playing_player()
         lp = pl is not None
@@ -1578,6 +1627,10 @@ class Timosha(QWidget):
     def set_option(self, attr, v):
         setattr(self, attr, v)
         self._save()
+        if attr == "maslenitsa_bg":
+            ui.skin.CUR["maslenitsa_bg"] = v
+        if attr == "maslenitsa_auto":
+            self._apply_style(sound=False)
         if attr == "remind_snooze":
             self.alert.set_snooze_minutes(v)
         if attr in ("style_night", "style_bg"):
@@ -1586,6 +1639,13 @@ class Timosha(QWidget):
             self._xmas_sync()
 
     # ---------- Новый год (2.28) ----------
+    def set_maslenitsa_show(self, on):
+        self.maslenitsa_show = bool(on)
+        if not on and self.style == "maslenitsa":
+            self.set_style("normal")
+        else:
+            self._save()
+
     def set_xmas_show(self, on):
         """«Новогодний стиль» в блоке «Новый год»: включили — в выборе стилей появилась карточка;
         выключили, когда он выбран, — возвращаемся к стилю, который был до него."""
@@ -1643,9 +1703,26 @@ class Timosha(QWidget):
         self.happy_until = now + 10.0
         self.say(_tr("С Новым годом! Мур-р 🐾"), speak=1.2, wave=3.0, smile=10.0, bubble_ms=6000)
 
+    def _maslenitsa_greet(self, now):
+        """3.1: на масленичной неделе раз в год встречает блинами (если Масленица и поздравление включены)."""
+        if not (self.maslenitsa_show and self.maslenitsa_greet) or not maslenitsa_week(now):
+            return
+        year = time.localtime(now).tm_year
+        try:
+            done = int(self.settings.value("maslenitsa_greeted", 0) or 0)
+        except (TypeError, ValueError):
+            done = 0
+        if done == year or self.isHidden() or self._xmas_hidden(now) or now - self.last_activity > 60:
+            return
+        self.settings.setValue("maslenitsa_greeted", year)
+        self.happy_until = now + 6.0
+        self.say(_tr("С Масленицей! Блины уже готовы 🥞"), speak=1.2, wave=2.5, smile=8.0, bubble_ms=6000)
+
     # ---------- стили (2.4) ----------
     def eff_style(self):
-        """Стиль сейчас: выбранный или Лагуна ночью (с 22:00 до 7:00), если так настроено."""
+        """Стиль сейчас: выбранный, Масленица на масленичной неделе или Лагуна ночью (с 22:00 до 7:00)."""
+        if self.maslenitsa_auto and self.maslenitsa_show and maslenitsa_week():
+            return "maslenitsa"
         if self.style_night:
             h = time.localtime().tm_hour
             if h >= 22 or h < 7:
@@ -1653,7 +1730,7 @@ class Timosha(QWidget):
         return self.style
 
     def set_style(self, st):
-        if st not in ("normal", "chrome", "lagoon", "aqua", "memory", "newyear"):
+        if st not in ui.skin.NAMES or (st == "maslenitsa" and not self.maslenitsa_show):
             return
         if st == "newyear" and self.style != "newyear":
             self.style_prev = self.style                 # 2.28: куда вернуться, если выключат «Новогодний стиль»
@@ -2193,6 +2270,7 @@ class Timosha(QWidget):
             self._check_music(now)
             self._xmas_sync()                     # 2.28: снег прячется в трее и в играх на весь экран
             self._xmas_midnight(now)
+            self._maslenitsa_greet(now)
 
         # смех: проверяем ритм «ха-ха-ха» ~16 раз в секунду
         if self.isHidden():          # в трее не тратим силы на анимацию
@@ -2455,6 +2533,7 @@ class Timosha(QWidget):
         self._layer(p, "tail", rot=wag, pivot=self.meta["tail_pivot"])
         shake = math.sin(t * 22) * 2.2 if mood == "laugh" else 0.0      # трясётся от смеха
         self._layer(p, "body", dy=breath * 0.4 + abs(shake) * 0.6)
+        y.draw_maslenitsa_outfit(p, breath * 0.4 + abs(shake) * 0.6)
         y.draw_neck_back(p)
         an = self._antic_phase(now)
         self._head(p, now, t, mood, breath, an)
@@ -2747,6 +2826,10 @@ class Timosha(QWidget):
                 p.drawRoundedRect(QRectF(182 + col * 24.5 + row * 3, 379 + row * 13.5, 20, 10.5), 2.5, 2.5)
 
     def _arm(self, p, a, b, width):
+        y = getattr(self, "y2k", None)
+        if y is not None and y.sleeves():               # 3.1 Масленица: рукав косоворотки
+            y.draw_sleeve(p, a, b, width)
+            return
         path = QPainterPath(a)
         path.lineTo(b)
         p.setBrush(Qt.NoBrush)
