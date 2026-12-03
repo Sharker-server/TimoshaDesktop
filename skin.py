@@ -100,7 +100,7 @@ REVEAL = {"chrome": ("#7ff0ff", "#b28bff"), "lagoon": ("#ff8fb1", "#5ff3e6"), "a
 
 ACCENT["maslenitsa"] = ("#a12339", "#7d1429", "#fff5e3")
 ACCENT_SOFT["maslenitsa"] = ("#f7d8b8", "#f0bf99", "#f7daa8")
-REVEAL["maslenitsa"] = ("#ffd56a", "#e0a020")      # 3.2: подсветка и край — золотые
+REVEAL["maslenitsa"] = ("#ffc21c", "#e6a000")      # 3.2: подсветка и край — золотые
 
 # ---------------- шрифты ----------------
 # Шрифты стилей лежат в assets/fonts (OFL: Exo 2, Comfortaa, Nunito, Michroma, Varela Round).
@@ -259,7 +259,7 @@ class Reveal:
         edge = QColor(edge_c or accent or "#e7a1a5")
         a = self.a * strength
         g = QRadialGradient(self.cur, self.r)
-        c0 = QColor(spot); c0.setAlphaF(0.30 * a)
+        c0 = QColor(spot); c0.setAlphaF((0.52 if CUR["name"] == "maslenitsa" and not colors else 0.30) * a)
         c1 = QColor(spot); c1.setAlphaF(0.10 * a)
         c2 = QColor(spot); c2.setAlphaF(0.0)
         g.setColorAt(0, c0); g.setColorAt(0.45, c1); g.setColorAt(1, c2)
@@ -421,7 +421,7 @@ NO_OBJ = [False]       # фоновый режим плеера: свои све
 _LAST_BASE = {}
 
 
-def card_bg(p, path, rect, now, mini=False, objects=True, obj_k=1.0, busy=False, lagoon_player=False):
+def card_bg(p, path, rect, now, mini=False, objects=True, obj_k=1.0, busy=False, lagoon_player=False, particles=True):
     """Рисует фон карточки в стиле (с живыми рыбками и т. п.). False — стиль обычный.
     obj_k — видимость предметов фона (0..1): пока окно тянут, рыбки плавно прячутся и потом возвращаются.
     busy — окно прямо сейчас меняет размер: неподвижный слой не перерисовываем, а растягиваем последний."""
@@ -435,17 +435,20 @@ def card_bg(p, path, rect, now, mini=False, objects=True, obj_k=1.0, busy=False,
         if obj_k <= 0.01:
             objects = False
     try:
-        return _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player)
+        return _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player, particles)
     finally:
         OBJ_ALPHA = saved
 
 
-def _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player=False):
+def _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player=False, particles=True):
     n = CUR["name"]
     m = motion()
     t = now * (m if m > 0 else 0.0)
     fn = {"chrome": _bg_chrome, "lagoon": _bg_lagoon, "aqua": _bg_aqua, "memory": _bg_memory,
           "newyear": _bg_newyear, "maslenitsa": _bg_maslenitsa}[n]
+    if not particles and n in ("aqua", "lagoon"):
+        from functools import partial
+        fn = partial(fn, particles=False)
     p.save()
     p.setClipPath(path)
     NO_OBJ[0] = not objects
@@ -459,7 +462,7 @@ def _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player=False):
         _lagoon_base(p, reference)
         _lagoon_glow(p, reference, t)
         p.restore()
-        _bg_lagoon(p, rect, t, m, mini, "objects")
+        _bg_lagoon(p, rect, t, m, mini, "objects", particles=particles)
         base = False
     elif n == "aqua":
         fn(p, rect, t, m, mini)
@@ -643,7 +646,7 @@ def _lagoon_glow(p, r, t):
     p.fillRect(r, QBrush(g))
 
 
-def _bg_lagoon(p, r, t, m, mini, layer="all"):
+def _bg_lagoon(p, r, t, m, mini, layer="all", particles=True):
     if layer not in ("anim", "objects"):
         _lagoon_base(p, r)
     if layer == "base":
@@ -672,6 +675,8 @@ def _bg_lagoon(p, r, t, m, mini, layer="all"):
         _koi(p, QPointF(x, y), (0.6 if mini else 0.85) * sc, t * 3.2 + ph * 7, kind)
         p.restore()
     # пузырьки
+    if not particles:
+        return
     p.setPen(QPen(QColor(200, 255, 250, 90), 1.0))
     p.setBrush(Qt.NoBrush)
     for i in range(4 if mini else 8):
@@ -1015,11 +1020,11 @@ def _paw(p, c, s, ang, alpha):
     p.restore()
 
 
-def _bg_aqua(p, r, t, m, mini, layer="all"):
+def _bg_aqua(p, r, t, m, mini, layer="all", particles=True):
     if layer != "anim":
         _aqua_base(p, r)
     if layer != "base":
-        _aqua_anim(p, r, t, mini)
+        _aqua_anim(p, r, t, mini, particles)
 
 
 def _aqua_base(p, r):
@@ -1031,7 +1036,7 @@ def _aqua_base(p, r):
     p.fillRect(r, QBrush(g))
 
 
-def _aqua_anim(p, r, t, mini):
+def _aqua_anim(p, r, t, mini, particles=True):
     # лучи света сверху
     p.setPen(Qt.NoPen)
     for i in range(3 if mini else 5):
@@ -1062,7 +1067,7 @@ def _aqua_anim(p, r, t, mini):
         _fish(p, QPointF(x, y), (0.75 if mini else 1.0) * sc, d, t * 6 + i, col)
         p.restore()
     # пузырьки с бликом
-    for i in range(5 if mini else 11):
+    for i in range((5 if mini else 11) if particles else 0):
         q = (t * (0.09 + (i % 3) * 0.02) + i * 0.173) % 1.0
         x = r.x() + r.width() * ((i * 0.381 + 0.05) % 1.0) + 5 * math.sin(t * 1.6 + i)
         y = r.bottom() + 8 - q * (r.height() + 16)

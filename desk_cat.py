@@ -553,12 +553,16 @@ class Timosha(QWidget):
 
         self.hotkeys.set_keys(self.hotkey_keys)
 
+        self.input_listeners = []
         if pk_keyboard:
             try:
-                pk_keyboard.Listener(on_press=self._on_key, on_release=self._on_key_up, daemon=True).start()
-                pk_mouse.Listener(on_click=self._on_click, daemon=True).start()
+                for listener in (pk_keyboard.Listener(on_press=self._on_key, on_release=self._on_key_up),
+                                 pk_mouse.Listener(on_click=self._on_click)):
+                    listener.start()
+                    self.input_listeners.append(listener)
             except Exception as e:
                 print(_tr("Глобальный ввод недоступен:"), e)
+        QApplication.instance().aboutToQuit.connect(self._stop_input)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
@@ -669,7 +673,7 @@ class Timosha(QWidget):
             self.drag_start = e.globalPosition().toPoint()
             self.drag_moved = False
             # 2.19: было ли открыто окошко в момент нажатия — тогда клик его прячет, а не открывает заново
-            self._open_at_press = self._popup_open()
+            self._open_at_press = self._popup_open() or self._just_closed()
 
     def mouseMoveEvent(self, e):
         if self.drag_from is not None:
@@ -843,13 +847,14 @@ class Timosha(QWidget):
         else:
             self._open_clouds()
 
-    def _music_closes_on_click(self, window):
-        return window is self.music and not window.bar_side and (window.ambient or window.follows_cat())
+    def _closes_on_cat_click(self, window):
+        return (window is self.weather_panel or
+                (window is self.music and not window.bar_side and (window.ambient or window.follows_cat())))
 
     def _popup_open(self):
         """Открыто (или как раз закрывается) обычное окошко у Тимоши — не отцепленное."""
         for w in self.popups:
-            if w.isVisible() and (not getattr(w, "pinned", False) or self._music_closes_on_click(w)):
+            if w.isVisible() and (not getattr(w, "pinned", False) or self._closes_on_cat_click(w)):
                 return True
         return False
 
@@ -1036,7 +1041,7 @@ class Timosha(QWidget):
 
     def _close_popups(self, smooth=False):
         for w in self.popups:
-            if w.isVisible() and (not getattr(w, "pinned", False) or (smooth and self._music_closes_on_click(w))):
+            if w.isVisible() and (not getattr(w, "pinned", False) or (smooth and self._closes_on_cat_click(w))):
                 if smooth and hasattr(w, "float_out"):
                     w.float_out(dy=40, ms=320)           # обратная анимация открытия
                 else:
@@ -2115,7 +2120,7 @@ class Timosha(QWidget):
             from weather import WeatherPanel
             self.weather_panel = WeatherPanel(self)
             self.popups = self.popups + (self.weather_panel,)
-        QTimer.singleShot(60, lambda: self.weather_panel.open_over(self))
+        self.weather_panel.open_over(self)
         self.head_nod = time.time()
 
     def _rain_check(self):
@@ -2186,6 +2191,19 @@ class Timosha(QWidget):
         if self.meow_hello:
             QTimer.singleShot(1900, lambda: self.play_meow(force=True))  # мяу в конце — и тает
         QTimer.singleShot(2750, lambda: self._fade(self.windowOpacity(), 0.0, 450, self._final_quit))
+
+    def _stop_input(self):
+        self.timer.stop()
+        self.hotkeys.pause()
+        self.mic.set_enabled(False)
+        for listener in self.input_listeners:
+            listener.stop()
+        for listener in self.input_listeners:
+            try:
+                listener.join(1.0)
+            except Exception as e:
+                log("input listener:", e)
+        self.input_listeners.clear()
 
     def _final_quit(self):
         self.music.appvol.restore()
