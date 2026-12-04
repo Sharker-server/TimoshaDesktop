@@ -10,7 +10,7 @@ from PySide6.QtCore import (Qt, QTimer, QPointF, QPoint, QRectF, QRect, QUrl, QB
                             QAbstractAnimation, QEvent, QSize, QSizeF)
 from PySide6.QtGui import (QFontMetricsF, QPainter, QColor, QPen, QPainterPath, QFont, QFontMetrics, QImage,
                            QDesktopServices, QGuiApplication, QBrush, QCursor, QRadialGradient)
-from PySide6.QtWidgets import (QWidget, QLineEdit, QHBoxLayout, QVBoxLayout, QLabel, QSlider,
+from PySide6.QtWidgets import (QApplication, QWidget, QLineEdit, QHBoxLayout, QVBoxLayout, QLabel, QSlider,
                                QGraphicsOpacityEffect, QFileDialog)
 from PySide6.QtSvg import QSvgRenderer
 
@@ -679,10 +679,9 @@ class Card(FloatWindow):
             p.setPen(Qt.NoPen)
             p.setBrush(CREAM)
             p.drawPath(path)
-            particles = self.bg_particles()
-            skin.card_bg(p, path, r, time.time() if particles else 0.0, objects=self.bg_objects(), obj_k=self.bg_obj_k(),
-                         busy=self.bg_busy(), lagoon_player=getattr(self, "LAGOON_PLAYER_PALETTE", False),
-                         particles=particles)
+            objects = self.bg_objects()
+            skin.card_bg(p, path, r, time.time(), objects=objects, particles=objects, obj_k=self.bg_obj_k(),
+                         busy=self.bg_busy(), lagoon_player=getattr(self, "LAGOON_PLAYER_PALETTE", False))
         else:
             p.setBrush(CREAM)
             p.setPen(QPen(EDGE, 1.5))
@@ -690,9 +689,6 @@ class Card(FloatWindow):
         self.paint_content(p)
 
     def bg_objects(self):
-        return True
-
-    def bg_particles(self):
         return True
 
     def bg_obj_k(self):
@@ -785,16 +781,22 @@ class Pinnable:
         if after:
             after()
 
-    # ---------- клик мимо — закрыться (только обычное, не закреплённое и не отцеплённое окно) ----------
+    # ---------- клик мимо — закрыться ----------
+    def _pn_dismiss_on_outside(self):
+        return self._pn_popup and not self.pinned
+
     def _pn_watch(self):
-        if self._pn_popup and not self.pinned and self.isVisible() and not self.closing:
+        if self._pn_dismiss_on_outside() and self.isVisible() and not self.closing:
             if not self._pn_out.isActive():
                 self._pn_out.start(40)
         else:
             self._pn_out.stop()
 
+    def _pn_content_contains(self, pt):
+        return self.frameGeometry().contains(pt)
+
     def _pn_inside_mine(self, pt):
-        if self.frameGeometry().contains(pt):
+        if self._pn_content_contains(pt):
             return True
         for w in self.findChildren(QWidget):              # свои всплывашки (меню, выбор даты…) — не «мимо»
             if w.isWindow() and w.isVisible() and w.frameGeometry().contains(pt):
@@ -806,7 +808,7 @@ class Pinnable:
         self.float_out()
 
     def _pn_outside(self):
-        if not self.isVisible() or self.pinned or self.closing or not self._pn_popup:
+        if not self.isVisible() or self.closing or not self._pn_dismiss_on_outside():
             self._pn_out.stop()
             return
         if time.time() - self._pn_shown < 0.3:
@@ -822,8 +824,8 @@ class Pinnable:
 
     def changeEvent(self, e):
         super().changeEvent(e)
-        if e.type() == QEvent.ActivationChange and self._pn_popup and not self.isActiveWindow() and \
-                self.isVisible() and not self.pinned and not self.closing and time.time() - self._pn_shown > 0.3 and \
+        if e.type() == QEvent.ActivationChange and self._pn_dismiss_on_outside() and not self.isActiveWindow() and \
+                self.isVisible() and not self.closing and time.time() - self._pn_shown > 0.3 and \
                 not self._pn_inside_mine(QCursor.pos()):
             self._pn_close_outside()             # переключились на другое окно — уходим, как плеер
 
@@ -1077,10 +1079,11 @@ class IconButton(QWidget):
         c = QPointF(self.width() / 2, self.height() / 2)
         if self.glow:
             warm = skin.name() == "maslenitsa"
+            glow_center = c if not warm and self.icon in ("play", "pause") else c + QPointF(0, 3)
             for i, a in enumerate((40, 24, 12)):
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(244, 190, 80, a) if warm else QColor(217, 112, 126, a))
-                p.drawEllipse(c + QPointF(0, 3), s / 2 + 1 + i * 1.5, s / 2 + 1 + i * 1.5)
+                p.drawEllipse(glow_center, s / 2 + 1 + i * 1.5, s / 2 + 1 + i * 1.5)
         p.setPen(Qt.NoPen)
         if self.pulse > 0.01:
             ring = QColor(PINK); ring.setAlphaF(0.35 * self.pulse)
@@ -2170,7 +2173,11 @@ class CloudMenu(FloatWindow):
 
     def _hit(self, pos):
         for name, label, r in self.CLOUDS:
-            if r.adjusted(4, 4, -4, 18).contains(QPointF(pos)):
+            near = self.near.get(name, 0.0)
+            # Подсвеченное облачко растёт относительно нижнего края и сдвигается вверх.
+            side = r.width() * 0.045 * near
+            top = (5 + r.height() * 0.09) * near
+            if r.adjusted(-side, -top, side, self.LABEL).contains(QPointF(pos)):
                 return name
         if self.CHIP is not None and self.CHIP.adjusted(-3, -3, 3, 3).contains(QPointF(pos)):
             return "weather"
@@ -4653,6 +4660,7 @@ class MusicPanel(Card):
             return
         c = self.card
         self.tabs.move(int(c.x() + 18), int(c.y() + 14))
+        self.tabs.fit_width(int(c.width()) - 66)
         self.b_close.move(int(c.right() - 42), int(c.y() + 15))
         self.b_pin.move(int(c.right() - 76), int(c.y() + 15))
         wide = self._now_wide()
@@ -4727,8 +4735,13 @@ class MusicPanel(Card):
         return self.mode == "system" and self.card.width() >= 510
 
     def _cover_clickable(self, pos):
-        return (self.free and not self.follows_cat() and not self.bar_side and not self.ambient
+        return (self.free and not self.stick and not self.bar_side and not self.ambient
                 and self.mode == "system" and self._player_cover_rect().contains(pos))
+
+    def _cover_resize_pos(self, start, size, area):
+        if self.docked and self.cat is not None:
+            return place_above(self, self.cat, size.width(), size.height())[0]
+        return self._fit_in_area(start.topLeft(), size, area)
 
     def _player_cover_rect(self):
         c = self.card
@@ -4898,12 +4911,14 @@ class MusicPanel(Card):
             if self._now_wide():
                 self.open_full()
             else:
+                if self.docked:
+                    self.follow_cat()
                 start = self.geometry()
                 area = self._area(start.center())
                 w = min(self.MAX_W, max(self.cw, area.width() - 24))
                 extra = min(90, max(0, area.height() - self.BASE - self.ARROW - 24))
                 size = QSize(int(w) + 24, self.BASE + extra + self.ARROW + 24)
-                end = QRect(self._fit_in_area(start.topLeft(), size, area), size)
+                end = QRect(self._cover_resize_pos(start, size, area), size)
                 self._reserve_resize_surface(start.united(end))
                 self._rs_goal = (w, extra, "cover", start)
                 self._rs_time = time.monotonic()
@@ -5297,7 +5312,10 @@ class MusicPanel(Card):
         anchor_bottom = "t" in edges or self.follows_cat()
         y = g0.y() + (g0.height() - H if anchor_bottom else 0)
         area = self._area(g0.center()) if edges == "cover" or not self._edge_dock_enabled() else None
-        if area is not None:
+        if edges == "cover":
+            pos = self._cover_resize_pos(g0, QSize(W, H), area)
+            x, y = pos.x(), pos.y()
+        elif area is not None:
             pos = self._fit_in_area(QPoint(x, y), QSize(W, H), area)
             x, y = pos.x(), pos.y()
         if self._rs_surface is None and (W != g0.width() or H != g0.height()):
@@ -5964,10 +5982,23 @@ class MusicPanel(Card):
 
     # ---------- фоновый режим ----------
     def bg_objects(self):
-        return not (self.ambient and self.amb_k > 0.5)       # в фоновом режиме вместо кубиков — светлячки
+        return not self.ambient or self._particles(False)
 
-    def bg_particles(self):
-        return not self.ambient
+    def _glow_enabled(self):
+        return self.cat is None or self.cat.settings.value("player_ambient_glow", True, type=bool)
+
+    def _background_menu_items(self, fullscreen):
+        items = [None, ("", _tr("ФОН И АНИМАЦИИ"), None, False)]
+        if skin.name() in self.NOW_COVERS:
+            items.append(("ambient_bg", _tr("Выбрать фон"), "backdrop", False))
+        items.append(("ambient_glow", _tr("Подсветка в такт музыке"), "spark", self._glow_enabled()))
+        if skin.styled():
+            key = "ambient_particles" if fullscreen else "hidden_particles"
+            items.append((key, _tr("Частицы фона"), "spark", self._particles(fullscreen)))
+        if fullscreen and self.cat is not None and skin.name() in self.NOW_COVERS:
+            rotate = self.cat.settings.value("player_ambient_rotate", False, type=bool)
+            items.append(("ambient_rotate", _tr("Менять фон каждые 30 сек"), "repeat", rotate))
+        return items
 
     def _open_pill(self, pos):
         if self.pill.isVisible():
@@ -5992,9 +6023,8 @@ class MusicPanel(Card):
             modes = [("stick", _tr("Закрепить над Тимошей"), "pin", self.stick), ("free", _tr("Отцепить от Тимоши"), "detach", False)]
         if self.ambient:
             items = [("show", _tr("Показать плеер"), "eye", False), ("full", _tr("На весь экран"), "expand", False)] + \
-                modes + [None, ("", _tr("ЭКВАЛАЙЗЕР"), None, False)]
-            if skin.name() in self.NOW_COVERS:
-                items.insert(2, ("ambient_bg", _tr("Выбрать фон"), "backdrop", False))
+                modes + self._background_menu_items(False)
+            items.extend([None, ("", _tr("ЭКВАЛАЙЗЕР"), None, False)])
             items += [("eq:" + k, t, None, k == cur) for k, t in AMB_EQ]
         else:
             items = ([] if self.bar_side else [("hide", _tr("Скрыть плеер"), "eye_off", False)]) + modes
@@ -6063,8 +6093,10 @@ class MusicPanel(Card):
             self.full.rotation_start = time.monotonic()
         elif key.startswith("ambient_size:") and self.cat is not None:
             self.cat.settings.setValue("player_ambient_eq_size", key.split(":", 1)[1])
-        elif key == "ambient_particles" and self.cat is not None:
-            self.cat.settings.setValue("player_ambient_particles", not self._full_particles())
+        elif key == "ambient_glow" and self.cat is not None:
+            self.cat.settings.setValue("player_ambient_glow", not self._glow_enabled())
+        elif key in ("ambient_particles", "hidden_particles") and self.cat is not None:
+            self.cat.settings.setValue("player_" + key, not self._particles(key == "ambient_particles"))
         elif key == "ambient_bg":
             self._open_now_cover_menu(QCursor.pos(), ambient=True)
         elif key.startswith(("cover:", "ambient_cover:")) and self.cat is not None:
@@ -6178,9 +6210,13 @@ class MusicPanel(Card):
             self._ambient_backdrops[key] = backdrop
         return self._ambient_backdrops[key]
 
-    def _full_particles(self):
-        return skin.name() != "normal" and (self.cat is None or
-                self.cat.settings.value("player_ambient_particles", True, type=bool))
+    def _particles(self, fullscreen):
+        if not skin.styled():
+            return False
+        key = "player_ambient_particles" if fullscreen else "player_hidden_particles"
+        variants = self.NOW_COVERS.get(skin.name(), ())
+        default = fullscreen or not variants or not self._now_cover_selection(skin.name(), variants)
+        return self.cat.settings.value(key, default, type=bool) if self.cat else default
 
     def _paint_weather_layers(self, p, r, t, style, variant):
         p.save()
@@ -6228,17 +6264,17 @@ class MusicPanel(Card):
             path.addRoundedRect(c, self._card_radius(), self._card_radius())
         sk = skin.name()
         mo = skin.motion()
-        t = now * mo if fullscreen and mo > 0 else 0.0
+        t = now * mo if mo > 0 else 0.0
         p.save()
         p.setOpacity(k)
         p.setClipPath(path)
         variants = self.NOW_COVERS.get(sk, ())
         variant = self._now_cover_selection(sk, variants) if variants else ""
         next_variant, blend = "", 0.0
-        if fullscreen and variants and self.cat is not None and self.cat.settings.value("player_ambient_rotate", False, type=bool):
+        if fullscreen and variant and self.cat is not None and self.cat.settings.value("player_ambient_rotate", False, type=bool):
             elapsed = max(0.0, time.monotonic() - self.full.rotation_start)
             cycle, second = divmod(elapsed, 30)
-            index = ((variants.index(variant) if variant else 0) + int(cycle)) % len(variants)
+            index = (variants.index(variant) + int(cycle)) % len(variants)
             variant = variants[index]
             next_variant = variants[(index + 1) % len(variants)]
             blend = QEasingCurve(QEasingCurve.InOutCubic).valueForProgress(max(0.0, (second - 28.5) / 1.5))
@@ -6249,7 +6285,7 @@ class MusicPanel(Card):
                 p.setOpacity(k * blend)
                 p.drawImage(c, following)
                 p.setOpacity(k)
-            if fullscreen and mo > 0 and sk in ("aqua", "newyear", "maslenitsa") and self._full_particles():
+            if mo > 0 and sk in ("aqua", "newyear", "maslenitsa") and self._particles(fullscreen):
                 self._paint_weather_layers(p, c, t, sk, variant)
             p.fillRect(c, QColor(0, 0, 0, 46))                  # 3.1: фон ярче, затемняем только под надписью
             veil = QRadialGradient(QPointF(c.center().x(), c.y() + c.height() * 0.42), max(c.width() * 0.42, 120))
@@ -6277,18 +6313,22 @@ class MusicPanel(Card):
                 c0 = QColor(col); c0.setAlphaF(0.0)
                 g.setColorAt(0, cc); g.setColorAt(1, c0)
                 p.fillRect(c, g)
-        if fullscreen and sk in ("chrome", "memory", "lagoon") and mo > 0 and self._full_particles():
-            self._paint_flies(p, c, now, mo)
+        if image is not None and sk in ("chrome", "memory", "lagoon") and mo > 0 and self._particles(fullscreen):
+            if sk == "memory":
+                self._paint_dust(p, c, t)
+            else:
+                self._paint_flies(p, c, now, mo)
         lv = self._amb_level(now)
         # свет за названием — дышит в такт
         from PySide6.QtGui import QLinearGradient
         cy = c.y() + c.height() * 0.40
-        glow = QColor(skin.REVEAL.get(sk, (None, None))[0] or hexc(PINK))
-        g = QRadialGradient(QPointF(c.center().x(), cy), c.width() * (0.32 + 0.06 * lv))
-        g0 = QColor(glow); g0.setAlphaF(0.18 + 0.18 * lv)
-        g1 = QColor(glow); g1.setAlphaF(0.0)
-        g.setColorAt(0, g0); g.setColorAt(1, g1)
-        p.fillRect(c, g)
+        if self._glow_enabled():
+            glow = QColor(skin.REVEAL.get(sk, (None, None))[0] or hexc(PINK))
+            g = QRadialGradient(QPointF(c.center().x(), cy), c.width() * (0.32 + 0.06 * lv))
+            g0 = QColor(glow); g0.setAlphaF(0.18 + 0.18 * lv)
+            g1 = QColor(glow); g1.setAlphaF(0.0)
+            g.setColorAt(0, g0); g.setColorAt(1, g1)
+            p.fillRect(c, g)
         # название
         title = info.get("title", "") or "—"
         fam = {"chrome": "Exo 2", "lagoon": "Comfortaa", "aqua": "Nunito", "memory": "Tektur"}.get(sk)
@@ -6350,6 +6390,22 @@ class MusicPanel(Card):
         else:
             eq_rect = QRectF(c.x() + 50, eq_y + 4, c.width() - 100, 52)
         self._paint_amb_eq(p, eq_rect, kind, lv, now, sk)
+        p.restore()
+
+    def _paint_dust(self, p, rect, t):
+        p.save()
+        p.setPen(Qt.NoPen)
+        for i in range(24):
+            phase = i * 2.4
+            x = ((i * 0.618 + t * (0.0012 + i % 4 * 0.0003)) % 1.0) * rect.width()
+            y = ((i * 0.413 - t * (0.002 + i % 3 * 0.0005)) % 1.0) * rect.height()
+            x += 3 * math.sin(t * 0.21 + phase)
+            y += 2 * math.cos(t * 0.16 + phase)
+            edge = min(x, y, rect.width() - x, rect.height() - y)
+            opacity = min(1.0, max(0.0, edge / 14))
+            radius = 0.45 + 0.16 * (i % 4)
+            p.setBrush(QColor(246, 228, 201, int((48 + i % 5 * 9) * opacity)))
+            p.drawEllipse(rect.topLeft() + QPointF(x, y), radius, radius)
         p.restore()
 
     def _paint_flies(self, p, c, now, mo):
@@ -6439,12 +6495,17 @@ class MusicPanel(Card):
                     p.drawRoundedRect(QRectF(x, r.bottom() - h, bw, h), bw / 2, bw / 2)
         elif kind == "wave":
             path = QPainterPath()
-            amp = r.height() * (0.12 + 0.38 * lv)
-            ph = now * 2.0
+            previous, level = getattr(self, "_wave_state", (now, lv))
+            dt = max(0.0, min(0.25, now - previous))
+            response = 0.20 if lv > level else 0.42
+            level += (lv - level) * (-math.expm1(-dt / response))
+            self._wave_state = now, level
+            amp = r.height() * (0.06 + 0.38 * level)
+            ph = now * 1.45
             steps = 48
             for i in range(steps + 1):
                 x = r.x() + r.width() * i / steps
-                y = r.center().y() + math.sin(i / steps * 6.283 * 1.6 + ph) * amp * (0.6 + 0.4 * math.sin(now * 1.3 + i * 0.2))
+                y = r.center().y() + math.sin(i / steps * math.tau * 1.45 - ph) * amp * math.sin(math.pi * i / steps)
                 path.moveTo(x, y) if i == 0 else path.lineTo(x, y)
             g = QLinearGradient(r.topLeft(), r.topRight())
             g.setColorAt(0, QColor(a1)); g.setColorAt(0.5, QColor(a2)); g.setColorAt(1, QColor("#ff9be1"))
@@ -6851,7 +6912,9 @@ class AmbientFull(QWidget):
             self.close_full()
 
     def mouseDoubleClickEvent(self, e):
-        self.close_full()
+        if e.button() == Qt.LeftButton:
+            self.close_full()
+        e.accept()
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -6862,15 +6925,10 @@ class AmbientFull(QWidget):
                 return
             cur = getattr(self.panel.cat, "amb_eq", "bars")
             items = [("show", _tr("Показать плеер"), "eye", False)]
-            if skin.name() in self.panel.NOW_COVERS:
-                items.append(("ambient_bg", _tr("Выбрать фон"), "backdrop", False))
+            items.extend(self.panel._background_menu_items(True))
+            items.append(None)
             if self.panel.cat is not None:
                 settings = self.panel.cat.settings
-                rotate = settings.value("player_ambient_rotate", False, type=bool)
-                if skin.name() in self.panel.NOW_COVERS:
-                    items.append(("ambient_rotate", _tr("Менять фон каждые 30 сек"), "repeat", rotate))
-                if skin.styled():
-                    items.append(("ambient_particles", _tr("Частицы фона"), "spark", self.panel._full_particles()))
                 size = settings.value("player_ambient_eq_size", "small")
                 items.append(("", _tr("Размер эквалайзера"), None, False))
                 items.extend((f"ambient_size:{key}", _tr(label), "expand", key == size)
@@ -6898,8 +6956,8 @@ class AmbientFull(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(CREAM)
             p.drawPath(path)
-            particles = self.panel._full_particles()
-            skin.card_bg(p, path, v, time.time(), objects=particles and self.panel.bg_objects(), particles=particles)
+            particles = self.panel._particles(True)
+            skin.card_bg(p, path, v, time.time(), objects=particles, particles=particles)
         pc = self.panel.card
         try:
             self.panel.card = QRectF(0, 0, vw, vh)
@@ -6918,6 +6976,7 @@ class TabBar(Glowing, QWidget):
     def __init__(self, options, index, playing, parent=None):
         super().__init__(parent)
         self.opts, self.index, self.playing = options, index, playing
+        self.available_width = None
         self.f, self.fb = font(12), font(12, QFont.DemiBold)
         fm = QFontMetrics(self.fb)
         self.widths = [fm.horizontalAdvance(o) + 22 for o in options]
@@ -6968,9 +7027,24 @@ class TabBar(Glowing, QWidget):
             return
         self.opts = list(self.opts)
         self.opts[i] = text
-        fm = QFontMetrics(self.fb)
-        self.widths = [fm.horizontalAdvance(o) + 22 for o in self.opts]
-        self.widths[0] += 14
+        width = self.available_width or self.width()
+        self.available_width = None
+        self.fit_width(width)
+
+    def fit_width(self, width):
+        if width == self.available_width:
+            return
+        self.available_width = width
+        for px in range(12, 8, -1):
+            self.f, self.fb = font(px), font(px, QFont.DemiBold)
+            fm = QFontMetrics(self.fb)
+            labels = [fm.horizontalAdvance(o) for o in self.opts]
+            padding = min(22, (width - 20 - sum(labels)) // len(labels))
+            if padding >= 6 or px == 9:
+                self.widths = [w + padding for w in labels]
+                self.widths[0] += 14
+                break
+        self.ax = None
         self.setFixedSize(sum(self.widths) + 6, 30)
         self.update()
 
@@ -9030,12 +9104,13 @@ class Row(Glowing, QWidget):
         self._glow_init(120, poll=True)          # 2.23.1: свечение 1 в 1 как у карточек в «Стиле»
         self.line = line
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 9, 0, 9)           # 2.24b: отступ слева под подсветку; общая ширина — как в 2.23
+        lay.setContentsMargins(8, 9, 8, 9)
         lay.setSpacing(12)
         col = QVBoxLayout()
         col.setSpacing(1)
         lab = QLabel(label)
         lab.setFont(font(14))
+        lab.setWordWrap(True)
         themed(lab, lambda: "color:%s;background:transparent;" % hexc(T.text))
         col.addWidget(lab)
         self.hint_lab = None
@@ -9049,6 +9124,10 @@ class Row(Glowing, QWidget):
         lay.addLayout(col, 1)
         if control is not None:
             lay.addWidget(control, 0, Qt.AlignRight | Qt.AlignVCenter)
+            # Длинный переключатель занимает отдельную строку в карточке настроек.
+            if lay.minimumSize().width() > 372:
+                lay.setDirection(QHBoxLayout.TopToBottom)
+                lay.setSpacing(5)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -10543,7 +10622,9 @@ class SettingsPanel(Card):
     SITE = "https://developers.sber.ru/studio/workspaces"
 
     def __init__(self, cat):
-        super().__init__(self.CW, 520)
+        super().__init__(self.CW, 520, popup=False)
+        self._outside_timer = QTimer(self)
+        self._outside_timer.timeout.connect(self._poll_outside)
         from PySide6.QtWidgets import QScrollArea
         self.cat = cat
         self.page = "home"
@@ -10588,6 +10669,29 @@ class SettingsPanel(Card):
             self._build_key()
         self.holder_v.addStretch(1)
         self.show_page("home")
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._shown_at = time.time()
+        if not self.cat.input_listeners:
+            self._outside_timer.start(40)
+
+    def hideEvent(self, e):
+        self._outside_timer.stop()
+        super().hideEvent(e)
+
+    def _poll_outside(self):
+        import winsys
+        if time.time() - self._shown_at > 0.3 and winsys.mouse_down():
+            self.dismiss_on_desktop_click(time.time())
+
+    def dismiss_on_desktop_click(self, pressed_at):
+        if not self.isVisible() or self.closing or pressed_at < self._shown_at:
+            return
+        if QApplication.activePopupWidget() or QApplication.activeModalWidget():
+            return
+        if not self.card.contains(self.mapFromGlobal(QCursor.pos())):
+            self.float_out(dy=40, ms=320)
 
     # ---------- помощники ----------
     def _page(self, name):

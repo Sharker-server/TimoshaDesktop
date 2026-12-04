@@ -12,7 +12,7 @@
 import datetime, json, math, random, socket, threading, time, urllib.parse, urllib.request
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QRectF, QPointF
-from PySide6.QtGui import (QPainter, QColor, QPen, QPainterPath, QRadialGradient, QLinearGradient, QFont,
+from PySide6.QtGui import (QCursor, QPainter, QColor, QPen, QPainterPath, QRadialGradient, QLinearGradient, QFont,
                            QFontMetrics, QBrush)
 from PySide6.QtWidgets import QWidget, QLineEdit, QHBoxLayout
 
@@ -887,6 +887,17 @@ class WeatherPanel(ui.Pinnable, Card):
     def hideEvent(self, e):
         super().hideEvent(e)
         self.timer.stop()
+
+    def _pn_dismiss_on_outside(self):
+        return not self.free
+
+    def _pn_content_contains(self, pt):
+        return self.card.contains(self.mapFromGlobal(pt))
+
+    def dismiss_on_desktop_click(self, pressed_at):
+        if (self._pn_dismiss_on_outside() and self.isVisible() and not self.closing and pressed_at >= self._pn_shown
+                and not self._pn_inside_mine(QCursor.pos())):
+            self._pn_close_outside()
 
     def _data(self):
         if self.isVisible():

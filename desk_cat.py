@@ -170,6 +170,7 @@ class _Bridge(QObject):
     """Сигналы из фоновых потоков (горячие клавиши) в главный поток Qt."""
     hotkey = Signal(str)
     hotkey_status = Signal()
+    desktop_click = Signal(float)
 
 
 def _num(v, default):
@@ -482,6 +483,7 @@ class Timosha(QWidget):
         self.bridge.hotkey.connect(self._hotkey)
         self.hotkeys = Hotkeys(self.bridge.hotkey.emit, lambda failed: self.bridge.hotkey_status.emit())
         self.panel = SettingsPanel(self)
+        self.bridge.desktop_click.connect(self.panel.dismiss_on_desktop_click, Qt.QueuedConnection)
         self.bridge.hotkey_status.connect(self.panel.update)
         self.popups = (self.clouds, self.search, self.music, self.panel, self.reminder_panel,
                        self.svc_picker, self.svc_settings, self.cropper)  # чат сам не прячется
@@ -655,6 +657,7 @@ class Timosha(QWidget):
         if pressed:
             self.click_t = time.time()
             self._activity()
+            self.bridge.desktop_click.emit(self.click_t)
 
     # ---------- мышь над котиком ----------
     def mapToGlobal(self, pt):
@@ -848,7 +851,7 @@ class Timosha(QWidget):
             self._open_clouds()
 
     def _closes_on_cat_click(self, window):
-        return (window is self.weather_panel or
+        return ((window is self.weather_panel and not window.free) or
                 (window is self.music and not window.bar_side and (window.ambient or window.follows_cat())))
 
     def _popup_open(self):
@@ -1025,7 +1028,15 @@ class Timosha(QWidget):
         return any(time.time() - w.hidden_at < 0.35 for w in self.popups)
 
     def _cloud_picked(self, name, rect):
+        self._hover_win = None
+        self.clouds.setAttribute(Qt.WA_NoMouseReplay)
         self.clouds.hide()
+        # Дать Qt завершить обработку отпускания мыши и снять захват предыдущего Popup.
+        QTimer.singleShot(0, self, lambda: self._open_cloud_item(name, rect))
+
+    def _open_cloud_item(self, name, rect):
+        if self.quitting:
+            return
         if name == "search":
             self.search.open_from(rect, self)
         elif name == "music":
@@ -2119,6 +2130,7 @@ class Timosha(QWidget):
         if self.weather_panel is None:
             from weather import WeatherPanel
             self.weather_panel = WeatherPanel(self)
+            self.bridge.desktop_click.connect(self.weather_panel.dismiss_on_desktop_click, Qt.QueuedConnection)
             self.popups = self.popups + (self.weather_panel,)
         self.weather_panel.open_over(self)
         self.head_nod = time.time()
@@ -2414,9 +2426,12 @@ class Timosha(QWidget):
         body = QRect(self.mapToGlobal(QPoint(int(70 * k), int(120 * k))), QSize(int(300 * k), int(300 * k)))
         win = getattr(self, "_hover_win", None)
         if win is not None:                      # открыли наведением — уводишь курсор, и окошко уходит
-            if not win.isVisible() or getattr(win, "pinned", False) or getattr(win, "ambient", False):
+            if not win.isVisible() or getattr(win, "pinned", False):
                 self._hover_win = None
             elif body.contains(cur) or win.geometry().adjusted(-28, -28, 28, 28).contains(cur):
+                self._hover_away = None
+            elif win is self.music and (win.pill.isVisible() or
+                                        (getattr(win, "full", None) is not None and win.full.isVisible())):
                 self._hover_away = None
             elif getattr(self, "_hover_away", None) is None:
                 self._hover_away = now
@@ -2432,7 +2447,7 @@ class Timosha(QWidget):
         if getattr(self, "_hover_t", None) is None:
             self._hover_t = now
             return
-        if now - self._hover_t < 0.55 or any(w.isVisible() for w in self.popups) or self._just_closed():
+        if now - self._hover_t < 0.40 or any(w.isVisible() for w in self.popups) or self._just_closed():
             return
         self._hover_done = True                  # до следующего захода курсора
         if self.click_swap:
