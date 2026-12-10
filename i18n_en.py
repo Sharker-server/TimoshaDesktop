@@ -2,6 +2,7 @@
 """Английский интерфейс Тимоши: русский текст → английский. Новую строку — просто допиши сюда."""
 
 EN = {
+    "Для распознавания речи нужен ключ Google Speech": "A Google Speech key is required for voice recognition",
     'нет библиотеки для микрофона': 'no microphone library',
     'Ничего не услышал — попробуй ещё раз': "Didn't hear anything — try again",
     'Не расслышал — попробуй ещё раз': "Couldn't make that out — try again",

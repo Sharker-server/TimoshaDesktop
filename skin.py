@@ -421,7 +421,7 @@ NO_OBJ = [False]       # фоновый режим плеера: свои све
 _LAST_BASE = {}
 
 
-def card_bg(p, path, rect, now, mini=False, objects=True, obj_k=1.0, busy=False, lagoon_player=False, particles=True):
+def card_bg(p, path, rect, now, mini=False, objects=True, obj_k=1.0, busy=False, lagoon_player=False, particles=True, body_rect=None, embroidery=True):
     """Рисует фон карточки в стиле (с живыми рыбками и т. п.). False — стиль обычный.
     obj_k — видимость предметов фона (0..1): пока окно тянут, рыбки плавно прячутся и потом возвращаются.
     busy — окно прямо сейчас меняет размер: неподвижный слой не перерисовываем, а растягиваем последний."""
@@ -435,12 +435,12 @@ def card_bg(p, path, rect, now, mini=False, objects=True, obj_k=1.0, busy=False,
         if obj_k <= 0.01:
             objects = False
     try:
-        return _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player, particles)
+        return _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player, particles, body_rect, embroidery)
     finally:
         OBJ_ALPHA = saved
 
 
-def _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player=False, particles=True):
+def _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player=False, particles=True, body_rect=None, embroidery=True):
     n = CUR["name"]
     m = motion()
     t = now * (m if m > 0 else 0.0)
@@ -481,6 +481,10 @@ def _card_bg(p, path, rect, now, mini, objects, busy, lagoon_player=False, parti
         fn(p, rect, t, m, mini, "anim")
     else:
         fn(p, rect, t, m, mini)
+    if n == "maslenitsa" and embroidery:
+        body = rect if body_rect is None else body_rect
+        if body.height() > 60 or body_rect is not None:
+            folk_band(p, body.adjusted(0, 0, 0, -5), 7 if mini else 9)
     p.restore()
     # край
     p.save()
@@ -872,9 +876,11 @@ def folk_band(p, r, h, wide=False):
     y = r.bottom() - h
     p.save()
     p.setRenderHint(QPainter.SmoothPixmapTransform)
-    p.setClipRect(r)
+    p.setClipRect(r, Qt.IntersectClip)
     while x < r.right():
-        p.drawPixmap(QRectF(x, y, tw, h), pm, QRectF(pm.rect()))
+        width = min(tw, r.right() - x)
+        source = QRectF(0, 0, pm.width() * width / tw, pm.height())
+        p.drawPixmap(QRectF(x, y, width, h), pm, source)
         x += tw
     p.restore()
 
@@ -894,8 +900,6 @@ def _bg_maslenitsa(p, r, t, m, mini, layer="all"):
         g.setColorAt(0, QColor(255, 231, 163, 90))
         g.setColorAt(1, QColor(255, 231, 163, 0))
         p.fillRect(r, QBrush(g))
-    if layer != "base" and r.height() > 60:      # кайму рисуем поверх кеша — при растягивании окна она не плывёт
-        folk_band(p, r.adjusted(12, 0, -12, -3), 7 if mini else 9)
     if layer == "base" or m <= 0 or NO_OBJ[0]:
         return
     kind = CUR.get("maslenitsa_bg", "all")

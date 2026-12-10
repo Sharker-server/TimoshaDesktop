@@ -2860,7 +2860,7 @@ class Timosha(QWidget):
 
     def _arm(self, p, a, b, width):
         y = getattr(self, "y2k", None)
-        if y is not None and y.sleeves():               # 3.1 Масленица: рукав косоворотки
+        if y is not None and y.sleeves() and y.shirt >= 1:               # 3.1 Масленица: рукав косоворотки
             y.draw_sleeve(p, a, b, width)
             return
         path = QPainterPath(a)
@@ -2870,6 +2870,12 @@ class Timosha(QWidget):
         p.drawPath(path)
         p.setPen(rpen(self.C_FUR, width))
         p.drawPath(path)
+
+        if y is not None and y.sleeves():
+            p.save()
+            p.setOpacity(p.opacity() * (y.shirt * y.shirt * (3 - 2 * y.shirt)))
+            y.draw_sleeve(p, a, b, width)
+            p.restore()
 
     def _paw(self, p, c):
         """Белая лапка, вид сверху (центр c)."""

@@ -198,7 +198,7 @@ def _flac_or_l16(pcm):
 def recognize_google(pcm, lang="ru-RU", timeout=12):
     key = os.getenv("TIMOSHA_GOOGLE_SPEECH_API_KEY", "").strip()
     if not key:
-        raise RuntimeError(_tr("Голосовой поиск не настроен"))
+        raise RuntimeError(_tr("Для распознавания речи нужен ключ Google Speech"))
     data, ctype = _flac_or_l16(pcm)
     req = urllib.request.Request(GOOGLE_URL.format(lang=urllib.parse.quote(lang, safe=""),
                                                    key=urllib.parse.quote(key, safe="")), data=data,
@@ -276,7 +276,7 @@ class VoiceQuery:
         if self.state in ("listening", "recognizing"):
             return
         if not os.getenv("TIMOSHA_GOOGLE_SPEECH_API_KEY", "").strip():
-            self.state, self.text, self.error, self.level = "error", "", _tr("Голосовой поиск не настроен"), 0.0
+            self.state, self.text, self.error, self.level = "error", "", _tr("Для распознавания речи нужен ключ Google Speech"), 0.0
             return
         self.state, self.text, self.error, self.level, self._stop = "listening", "", "", 0.0, False
         threading.Thread(target=self._run, daemon=True).start()

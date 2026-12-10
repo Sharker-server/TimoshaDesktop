@@ -9,7 +9,7 @@ from PySide6.QtCore import (Qt, QTimer, QPointF, QPoint, QRectF, QRect, QUrl, QB
                             QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, QVariantAnimation,
                             QAbstractAnimation, QEvent, QSize, QSizeF)
 from PySide6.QtGui import (QFontMetricsF, QPainter, QColor, QPen, QPainterPath, QFont, QFontMetrics, QImage,
-                           QDesktopServices, QGuiApplication, QBrush, QCursor, QRadialGradient)
+                           QDesktopServices, QGuiApplication, QBrush, QCursor, QRadialGradient, QRegion)
 from PySide6.QtWidgets import (QApplication, QWidget, QLineEdit, QHBoxLayout, QVBoxLayout, QLabel, QSlider,
                                QGraphicsOpacityEffect, QFileDialog)
 from PySide6.QtSvg import QSvgRenderer
@@ -679,17 +679,33 @@ class Card(FloatWindow):
             p.setPen(Qt.NoPen)
             p.setBrush(CREAM)
             p.drawPath(path)
-            objects = self.bg_objects()
-            skin.card_bg(p, path, r, time.time(), objects=objects, particles=objects, obj_k=self.bg_obj_k(),
-                         busy=self.bg_busy(), lagoon_player=getattr(self, "LAGOON_PLAYER_PALETTE", False))
+            self._paint_skin(p, path, r)
         else:
             p.setBrush(CREAM)
             p.setPen(QPen(EDGE, 1.5))
             p.drawPath(path)
         self.paint_content(p)
 
+    def _paint_skin(self, p, path, r, *, embroidery=True):
+        objects = self.bg_objects()
+        scene = self._background_rect(r)
+        p.save()
+        bg_path, bg_rect = path, r
+        if scene is not None:
+            # The playlist reveals a slice of one bottom-anchored scene.
+            p.translate(scene.topLeft())
+            bg_path = path.translated(-scene.topLeft())
+            bg_rect = QRectF(QPointF(), scene.size())
+        skin.card_bg(p, bg_path, bg_rect, time.time(), objects=objects, particles=objects, obj_k=self.bg_obj_k(),
+                     busy=self.bg_busy(), lagoon_player=getattr(self, "LAGOON_PLAYER_PALETTE", False),
+                     body_rect=r.translated(-scene.topLeft()) if scene is not None else None, embroidery=embroidery)
+        p.restore()
+
     def bg_objects(self):
         return True
+
+    def _background_rect(self, card):
+        return None
 
     def bg_obj_k(self):
         return 1.0
@@ -4111,7 +4127,7 @@ class MusicPanel(Card):
         self._res_timer.timeout.connect(self._res_step)
         self._rs_goal = None
         self._rs_surface = None
-        self._list_surface = False
+        self._page_surface = False
         self._rs_velocity = (0.0, 0.0)
         self.b_mix = IconButton("dice", 26, self, bg=SOFT, fg=MUTED, icon_size=15, stroke=2.0)
         self.b_mix.setToolTip(_tr("Перемешать весь плейлист и включить первый"))
@@ -4175,7 +4191,12 @@ class MusicPanel(Card):
         self.grow.setDuration(320)
         self.grow.setEasingCurve(QEasingCurve.OutCubic)
         self.grow.valueChanged.connect(self._grow_step)
-        self.grow.finished.connect(self._finish_list_resize)
+        self.page_resize = QVariantAnimation(self)
+        self.page_resize.setDuration(260)
+        self.page_resize.setEasingCurve(QEasingCurve.InOutCubic)
+        self.page_resize.valueChanged.connect(self._page_height_step)
+        self._system_extra = 0.0
+        self._clipped_controls = set()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -4304,21 +4325,43 @@ class MusicPanel(Card):
 
     def set_mode(self, mode):
         was = getattr(self, "mode", None)
+        if was == mode:
+            if self.cat is not None:
+                self._sync_local()
+            self.tabs.set_index({"system": 0, "local": 1, "services": 2}[mode])
+            return
+        if self._rs_goal is not None:
+            self._end_resize(exact=True)
+        self.page_resize.stop()
+        self.grow.stop()
+        start = self.card.height()
+        if was == "system":
+            self._system_extra = self.list_h
         self.mode = mode
         if self.cat is not None:
             self._sync_local()
-        self.tabs.set_index({"system": 0, "local": 1, "services": 2}.get(mode, 0))
+        self.tabs.set_index({"system": 0, "local": 1, "services": 2}[mode])
         self._cover_src = object()
-        if was != mode and (self.list_open or self.list_h > 0):
-            self.list_open = False                # плейлист только у «Моих треков»
-            self.grow.stop()
-            self.list_h = 0.0
+        self.list_open = False
+        self.list_h = self._system_extra if mode == "system" and self.free else 0.0
+        if not self.isVisible() or self.bar_side or self.closing:
             self._apply_height()
-            self._finish_list_resize()
-        elif (was == "services") != (mode == "services"):
-            self._apply_height()                   # 2.22: у «Сервисов» своя высота — пересчитываем карточку
-        self._relayout()
-        self.update()
+            return
+        self._prepare_page_surface()
+        target = self._target_card_height()
+        if start == target:
+            self._apply_height()
+            return
+        self.page_resize.blockSignals(True)
+        self.page_resize.setStartValue(start)
+        self.page_resize.setEndValue(float(target))
+        self.page_resize.setCurrentTime(0)
+        self.page_resize.blockSignals(False)
+        self._page_height_step(start)
+        self.page_resize.start()
+
+    def _page_height_step(self, height):
+        self._display_height(int(round(height)))
 
     def _local_now(self):
         """Показывать ли во вкладке «Сейчас играет» трек самого Тимоши (Windows о нём не знает).
@@ -4379,18 +4422,21 @@ class MusicPanel(Card):
     def open_over(self, cat, mode=None, show_list=None):
         self.cat = cat
         self._sync_local()
-        if self.pinned and self.isVisible():        # отцеплен или закреплён — просто вперёд, не двигаем
+        if self.pinned and self.isVisible() and not self.closing:
             self.raise_()
             self.activateWindow()
             return
         if self.ambient:
             self.amb_timer.start(33 if skin.motion() >= 1 else 50)
         self.media.ensure_running()
-        self.set_mode(mode or "system")          # всегда «Сейчас играет» (там видно и свою музыку)
+        requested = mode or "system"
+        keep_height = self.free and requested == self.mode == "system"
+        self.set_mode(requested)
         if show_list is not None:
             self.list_open = show_list
         self.list_open = self.list_open and self.mode == "local"
-        self.list_h = self.list_full if self.list_open else 0.0
+        if not keep_height:
+            self.list_h = self.list_full if self.list_open else 0.0
         self._apply_height()
         self._fill_list()
         self.hide_at = time.time() + 20
@@ -4406,6 +4452,8 @@ class MusicPanel(Card):
             pos = self._fit(self.free_pos) if self.free_pos is not None else pos
             self.tail_k = 0.0
             self._tail_goal = (self._tail_goal[0], 0.0, 0.0)
+        self._prepare_page_surface()
+        pos -= self.card.topLeft().toPoint() - QPoint(12, 8)
         self.float_in(pos)
         self.timer.start(100)
 
@@ -4427,6 +4475,7 @@ class MusicPanel(Card):
         self._rs_goal = None
         self._res_timer.stop()
         self.grow.stop()
+        self.page_resize.stop()
         self._compact_resize_surface()
         self.pill.hide()
         self.dragging = None
@@ -4565,21 +4614,17 @@ class MusicPanel(Card):
 
     # ---------- плейлист ----------
     def toggle_list(self):
-        if self._rs_surface is not None and not self._list_surface:
+        if self._rs_surface is not None and not self._page_surface:
             self._end_resize(exact=True)
         if not self.list_open and self.mode != "local":
             self.set_mode("local")
+        if self.page_resize.state() == QAbstractAnimation.Running:
+            self.list_h = self.card.height() - self.BASE
+        self.page_resize.stop()
         self.list_open = not self.list_open
         self._fill_list()
         self.grow.stop()
-        if self.isVisible() and not self.bar_side:
-            h = int(self.BASE + max(self.list_h, self.list_full)) + 24 + self.ARROW
-            if h > self.height():
-                self._reserve_resize_surface(QRect(self.x(), self.y() + self.height() - h, self.width(), h))
-            if self._rs_surface is None:
-                self._rs_surface = self.geometry()
-            self._list_surface = True
-            self._apply_height()
+        self._prepare_page_surface()
         self.grow.blockSignals(True)
         self.grow.setStartValue(float(self.list_h))
         self.grow.setEndValue(float(self.list_full if self.list_open else 0))
@@ -4588,9 +4633,27 @@ class MusicPanel(Card):
         self.grow.start()
         self.hide_at = time.time() + 30
 
-    def _finish_list_resize(self):
-        if self._list_surface:
-            self._compact_resize_surface()
+    def _prepare_page_surface(self):
+        """Одна прозрачная поверхность для всех вкладок, включая раскрытый плейлист."""
+        if (self._rs_surface is not None and not self._page_surface) or self.bar_side:
+            return
+        height = int(max(self.BASE + max(self.list_full, self.list_h), self.card.height(),
+                         72 + self.sview.need_h())) + 24 + self.ARROW
+        if self._page_surface and self.card.bottom() + 16 + self.ARROW >= height:
+            return
+        visible = self._visible_player_geometry()
+        rect = self.geometry().united(QRect(visible.left(), visible.bottom() - height + 1, visible.width(), height))
+        self._page_surface = True
+        if rect != self.geometry():
+            self._reserve_resize_surface(rect)
+        else:
+            self._rs_surface = rect
+
+    def _background_rect(self, card):
+        # The animation period of the paw trails depends on the scene width.
+        # Keep the scene fixed and reveal it through the current card outline.
+        w, h = 1000, self.BASE + self.MAX_LIST
+        return QRectF(card.center().x() - w / 2, card.bottom() - h, w, h)
 
     def _grow_step(self, v):
         self.list_h = v
@@ -4601,13 +4664,20 @@ class MusicPanel(Card):
         if self.bar_side is not None or self.bar_k > 0.001:
             self._bar_apply()
             return
-        h = int(self.BASE + self.list_h)
+        self.page_resize.stop()
+        if self._page_surface:
+            self._prepare_page_surface()
+        self._display_height(self._target_card_height())
+
+    def _target_card_height(self):
         if self.mode == "services":
-            self.sview.setFixedWidth(int(self.cw - 36))
-            h = 64 + self.sview.need_h() + 8
+            return 72 + self.sview.need_h()
+        return int(self.BASE + self.list_h)
+
+    def _display_height(self, h):
         total_h = h + 24 + self.ARROW
-        if self._list_surface and total_h <= self.height():
-            self.card = QRectF(12, self.height() - total_h + 8, self.cw, h)
+        if self._page_surface and total_h <= self.height():
+            self.card = QRectF(self.card.left(), self.card.bottom() - h, self.cw, h)
         else:
             self.card = QRectF(12, 8, self.cw, h)
             set_geo_keep_bottom(self, int(self.cw) + 24, total_h)
@@ -4658,6 +4728,9 @@ class MusicPanel(Card):
         if self.bar_side is not None or self.bar_k > 0.001:
             self._bar_children()
             return
+        for child in self._clipped_controls:
+            child.clearMask()
+        self._clipped_controls.clear()
         c = self.card
         self.tabs.move(int(c.x() + 18), int(c.y() + 14))
         self.tabs.fit_width(int(c.width()) - 66)
@@ -4701,7 +4774,7 @@ class MusicPanel(Card):
                 wdg.hide()
             pad = self.sview.TOP_PAD
             self.sview.setGeometry(int(c.x() + 18), int(c.y() + 60 - pad),
-                                   int(c.width() - 36), self.sview.need_h() + pad)
+                                   int(c.width() - 36), min(self.sview.need_h() + pad, max(0, int(c.height()) - 68 + pad)))
             self.sview.show()
             return
         self.sview.hide()
@@ -4730,6 +4803,17 @@ class MusicPanel(Card):
         if self.ambient and self.amb_k >= 0.999:      # в фоновом режиме кнопок нет
             for w in self._amb_kids():
                 w.hide()
+
+        if c.height() < self.BASE:
+            for child in self._amb_kids():
+                if child.isHidden():
+                    continue
+                visible = child.geometry().intersected(c.toRect())
+                if visible.isEmpty():
+                    child.hide()
+                elif visible != child.geometry():
+                    child.setMask(QRegion(visible.translated(-child.pos())))
+                    self._clipped_controls.add(child)
 
     def _now_wide(self):
         return self.mode == "system" and self.card.width() >= 510
@@ -4781,10 +4865,14 @@ class MusicPanel(Card):
         on_bar = self.mode != "services" and b.contains(e.position()) and self._can_seek() and not self.ambient
         edges = self._edges_at(e.position()) if e.button() == Qt.LeftButton else ""
         if edges:                                    # тянем край отцепленного плеера — меняем размер
-            if self._rs_surface is not None:
+            if self._rs_goal is not None:
                 self._end_resize(exact=True)
+            self.page_resize.stop()
             self.grow.stop()
-            self._rs = (edges, e.globalPosition().toPoint(), self.cw, self.list_h, self.geometry())
+            start = self._visible_player_geometry()
+            self._rs_surface = None
+            self._page_surface = False
+            self._rs = (edges, e.globalPosition().toPoint(), self.cw, self.list_h, start)
             self._rs_velocity = (0.0, 0.0)
             return
         if self.bar_side and e.button() == Qt.LeftButton and self.bar_h > 0.5 and self._handle_rect().contains(e.position()):
@@ -4913,7 +5001,9 @@ class MusicPanel(Card):
             else:
                 if self.docked:
                     self.follow_cat()
-                start = self.geometry()
+                self.page_resize.stop()
+                start = self._visible_player_geometry()
+                self._page_surface = False
                 area = self._area(start.center())
                 w = min(self.MAX_W, max(self.cw, area.width() - 24))
                 extra = min(90, max(0, area.height() - self.BASE - self.ARROW - 24))
@@ -4980,15 +5070,17 @@ class MusicPanel(Card):
 
     def follow_cat(self):
         """Тимоша сдвинулся — закреплённый (или примагниченный) плеер едет вместе с ним, без задержки."""
-        if not self.isVisible() or not self.follows_cat() or self.cat is None or self._moving or self._rs or self._rs_surface is not None:
+        if not self.isVisible() or not self.follows_cat() or self.cat is None or self._moving or self._rs or (self._rs_surface is not None and not self._page_surface):
             return
         if self.closing:                              # уже уходит — не мешаем
             return
+        home, self.arrow = self._visible_home()
         if self.anim is not None and self.anim.state() == QAbstractAnimation.Running:
+            if self.anim.animationAt(0).endValue() == home:
+                return
             self.anim.stop()                          # не ждём конца анимации — иначе плеер «отстаёт» и встаёт криво
             self.setWindowOpacity(1.0)
             self.closing = False
-        home, self.arrow = place_above(self, self.cat, self.width(), self.height())
         if home != self.pos():
             self.move(home)
         self.tail_follow(self.cat)
@@ -4999,8 +5091,13 @@ class MusicPanel(Card):
             self._glide_home()
         self.hide_at = time.time() + 20
 
+    def _visible_home(self):
+        size = self.card.size().toSize() + QSize(24, 24 + self.ARROW)
+        pos, arrow = place_above(self, self.cat, size.width(), size.height())
+        return pos - self.card.topLeft().toPoint() + QPoint(12, 8), arrow
+
     def _glide_home(self, ms=380):
-        home, self.arrow = place_above(self, self.cat, self.width(), self.height())
+        home, self.arrow = self._visible_home()
         self._tail_goal = Card._tail_goal_for(self, self.cat, home)
         self.tail_timer.start(16)
         self.closing = False
@@ -5017,7 +5114,8 @@ class MusicPanel(Card):
             cat.set_option("player_free", on)
         if on:
             self.docked = False
-            self.free_pos = self.pos() if self.isVisible() else self.free_pos
+            self.free_pos = (self.pos() + self.card.topLeft().toPoint() - QPoint(12, 8)
+                             if self.isVisible() else self.free_pos)
             if cat is not None and self.free_pos is not None:
                 cat.save_player_pos(self.free_pos)
             self._tail_goal = (self._tail_goal[0], 0.0, 0.0)
@@ -5031,7 +5129,9 @@ class MusicPanel(Card):
         self._rs_velocity = (0.0, 0.0)
         self.setCursor(Qt.ArrowCursor)
         self.grow.stop()
-        self._compact_resize_surface()
+        self.page_resize.stop()
+        if not self._page_surface:
+            self._compact_resize_surface()
         self.cw, self.list_full = self.CW, self.LIST
         self.list_h = 0.0
         self.list_open = False
@@ -5059,7 +5159,9 @@ class MusicPanel(Card):
         if time.time() - self.shown_at < 0.3 or self.pill.isVisible():
             return
         import winsys
-        if winsys.mouse_down() and not self.frameGeometry().contains(QCursor.pos()):
+        inside = (self.card.adjusted(-2, -2, 2, self.ARROW).contains(QPointF(self.mapFromGlobal(QCursor.pos())))
+                  if self._page_surface else self.frameGeometry().contains(QCursor.pos()))
+        if winsys.mouse_down() and not inside:
             self.float_out()
 
     def changeEvent(self, e):
@@ -5087,7 +5189,7 @@ class MusicPanel(Card):
         cat = self.cat
         if cat is None:
             return None
-        return place_above(self, cat, self.width(), self.height())[0]
+        return self._visible_home()[0]
 
     def _near_home(self):
         h = self._home_pos()
@@ -5114,6 +5216,10 @@ class MusicPanel(Card):
 
     def _start_move(self, e):
         """Перенос отцепленного плеера: окно мягко догоняет курсор (как облачка и плитки), без рывков."""
+        if self.anim is not None and self.anim.state() == QAbstractAnimation.Running:
+            self.anim.stop()
+            self.setWindowOpacity(1.0)
+            self.closing = False
         self.stick = self.docked = False
         self._moving = True
         self._move_area = self._area(e.globalPosition().toPoint())
@@ -5127,11 +5233,13 @@ class MusicPanel(Card):
     def _move_target_at(self, cursor):
         tgt = cursor - self._wdrag
         area = self._area(cursor)
+        offset = self.card.topLeft().toPoint() - QPoint(12, 8)
+        size = self.card.size().toSize() + QSize(24, 24 + self.ARROW)
         if self._edge_dock_enabled():
-            tgt.setX(max(area.left() - 12, min(tgt.x(), area.right() + 13 - self.width())))
+            tgt.setX(max(area.left() - 12, min(tgt.x() + offset.x(), area.right() + 13 - size.width())) - offset.x())
         else:
             self._move_area = area
-            tgt = self._fit_in_area(tgt, self.size(), area)
+            tgt = self._fit_in_area(tgt + offset, size, area) - offset
         self._mtgt = QPointF(tgt)
         if self.bar_side and self.bar_from is not None:
             self.bar_from.moveTopLeft(tgt)
@@ -5173,7 +5281,9 @@ class MusicPanel(Card):
         vel = vel + (d * 170.0 - vel * 17.0) * dt        # пружинка: окно плывёт за курсором и мягко докатывается
         cur = cur + vel * dt
         if not self._edge_dock_enabled():
-            fitted = self._fit_in_area(cur.toPoint(), self.size(), getattr(self, "_move_area", None) or self._area())
+            offset = self.card.topLeft().toPoint() - QPoint(12, 8)
+            size = self.card.size().toSize() + QSize(24, 24 + self.ARROW)
+            fitted = self._fit_in_area(cur.toPoint() + offset, size, self._move_area) - offset
             if fitted.x() != cur.toPoint().x():
                 cur.setX(fitted.x())
                 vel.setX(0)
@@ -5193,7 +5303,7 @@ class MusicPanel(Card):
         self.setCursor(Qt.ArrowCursor)
         side = None if self.__dict__.get("_from_bar") else self._edge_side()
         self._from_bar = False
-        if side:                                 # поднесли к верху или к низу экрана — превращаемся в челку
+        if side and not self._near_home():       # поднесли к верху или к низу экрана — превращаемся в челку
             if self.ambient:
                 self.set_ambient(False)
             self.dock_bar(side)
@@ -5203,10 +5313,15 @@ class MusicPanel(Card):
             self._glide_home(320)
         else:
             self.docked = False
-            self.free_pos = self.pos()
+            self.free_pos = self.pos() + self.card.topLeft().toPoint() - QPoint(12, 8)
             self.tail_follow(self.cat)
         if self.cat is not None:
-            self.cat.save_player_pos(self.pos(), self.docked)
+            self.cat.save_player_pos(self.pos() + self.card.topLeft().toPoint() - QPoint(12, 8), self.docked)
+
+        if not self.docked:
+            self._prepare_page_surface()
+        elif self.anim is not None:
+            self.anim.finished.connect(self._prepare_page_surface)
 
     def moveEvent(self, e):
         super().moveEvent(e)
@@ -5301,11 +5416,9 @@ class MusicPanel(Card):
             self.list_open = want_open
             self._fill_list()
         self.cw, self.list_h = w, height
-        self._busy()
         # 2.24: размер и место — одним вызовом (раньше два шага за кадр: окно подёргивалось)
         h = int(self.BASE + self.list_h)
         if self.mode == "services":
-            self.sview.setFixedWidth(int(self.cw - 36))
             h = 64 + self.sview.need_h() + 8
         W, H = int(self.cw) + 24, h + 24 + self.ARROW
         x = g0.x() + (g0.width() - W if "l" in edges else 0)
@@ -5329,7 +5442,11 @@ class MusicPanel(Card):
                 sw, sh = min(sw, area.width()), min(sh, area.height())
                 pos = self._fit_in_area(QPoint(sx, sy), QSize(sw, sh), area)
                 sx, sy = pos.x(), pos.y()
-            self._reserve_resize_surface(QRect(sx, sy, sw, sh))
+            reserve = QRect(sx, sy, sw, sh)
+            if self.geometry().contains(reserve):
+                self._rs_surface = self.geometry()
+            else:
+                self._reserve_resize_surface(reserve.united(g0))
         self.card = QRectF(x - self.x() + 12, y - self.y() + 8, self.cw, h)
         self._relayout()
         self.update()
@@ -5344,24 +5461,26 @@ class MusicPanel(Card):
         self.setMaximumSize(16777215, 16777215)
         self.setGeometry(rect)
         self.setFixedSize(rect.size())
-        self.repaint()
+        self.update()
 
     def _compact_resize_surface(self):
         if self._rs_surface is None:
             return
         self._rs_surface = None
-        self._list_surface = False
+        self._page_surface = False
         x = self.x() + int(self.card.x()) - 12
         y = self.y() + int(self.card.y()) - 8
         w = int(self.card.width()) + 24
         h = int(self.card.height()) + 24 + self.ARROW
+        if self.geometry() == QRect(x, y, w, h):
+            return
         self.card.moveTopLeft(QPointF(12, 8))
         self._relayout()
         self.setMinimumSize(0, 0)
         self.setMaximumSize(16777215, 16777215)
         self.setGeometry(x, y, w, h)
         self.setFixedSize(w, h)
-        self.repaint()
+        self.update()
 
     # ---------- рыбки прячутся, пока окно меняет размер ----------
     def _busy(self):
@@ -5407,7 +5526,7 @@ class MusicPanel(Card):
         return None
 
     def _card_rect_at(self, top_left):
-        h = int(self.BASE + (self.list_full if self.list_open else 0))
+        h = int(self.BASE + self.list_h)
         if self.mode == "services":
             h = 64 + self.sview.need_h() + 8
         return QRect(top_left, QSize(int(self.cw) + 24, h + 24 + self.ARROW))
@@ -5425,15 +5544,24 @@ class MusicPanel(Card):
         inner = QRectF(12, 0 if top else hh - self.BAR_H, T, self.BAR_H)
         return QRect(x, y, ww, hh), inner
 
+    def _visible_player_geometry(self):
+        return QRect(self.pos() + self.card.topLeft().toPoint() - QPoint(12, 8),
+                     self.card.size().toSize() + QSize(24, 24 + self.ARROW))
+
     def dock_bar(self, side):
+        start = self._visible_player_geometry()
+        # Capture the actual controls before the bar layout replaces them.
+        self._transition_card = self.grab(self.card.toAlignedRect())
+        self._page_surface = False
+        self._rs_surface = None
         self.auto_timer.start(80)
         self.bar_h = self.bar_hT = 0.0
         self._away_t = time.time() if self.bar_auto else None
         self.bar_area = self._area()
         self.bar_side = side
-        self.bar_cx = self.frameGeometry().center().x()
+        self.bar_cx = start.center().x()
         self.bar_cxT = self.bar_cx
-        self.bar_from = QRect(self.geometry())
+        self.bar_from = start
         self.bar_wT = max(self.BAR_MIN, min(self._bar_max(), self.bar_wT))
         self.bar_kT = 1.0
         self.pill.hide()
@@ -5579,7 +5707,7 @@ class MusicPanel(Card):
         """Окно и форма — между карточкой и челкой (bar_k: 0 — карточка, 1 — челка)."""
         if self.bar_from is None:
             self.bar_from = self._card_rect_at(self.pos())
-        k = self.bar_k
+        k = max(0.0, min(1.0, self.bar_k))
         g1, in1 = self._bar_geom() if self.bar_side or self.bar_cx else (self.bar_from, None)
         if in1 is not None and self.bar_side and self.bar_h > 0.0005:
             sh = (self.BAR_H + 4) * self.bar_h
@@ -5594,19 +5722,10 @@ class MusicPanel(Card):
                     max(60, int(lr(g0.width(), g1.width()))), max(60, int(lr(g0.height(), g1.height()))))
         self.card = QRectF(lr(in0.x(), in1.x()), lr(in0.y(), in1.y()), max(40.0, lr(in0.width(), in1.width())),
                            max(40.0, lr(in0.height(), in1.height())))
-        if self.bar_side and k == 1.0 and self.bar_kT == 1.0:
-            # У края перемещаем и растягиваем карточку внутри одной поверхности.
-            area = self.bar_area or self._area()
-            self.card.translate(win.x() - area.left(), 0)
-            win.setX(area.left())
-            win.setWidth(area.width())
+        # Keep the native window fitted to the bar at both ends of the animation.
         if self.size() != win.size():
-            self._busy()
-            self.setMinimumSize(0, 0)
-            self.setMaximumSize(16777215, 16777215)
-            self.setGeometry(win)
             self.setFixedSize(win.size())
-        elif self.pos() != win.topLeft():
+        if self.pos() != win.topLeft():
             self.move(win.topLeft())
         self._bar_children()
         self.update()
@@ -5820,19 +5939,26 @@ class MusicPanel(Card):
             p.setPen(Qt.NoPen)
             p.setBrush(CREAM)
             p.drawPath(path)
-            skin.card_bg(p, path, self.card, time.time(), objects=True, obj_k=self.bg_obj_k(),
-                         busy=self.bg_busy(), lagoon_player=self.LAGOON_PLAYER_PALETTE)
+            self._paint_skin(p, path, self.card, embroidery=False)
         else:
             p.setBrush(CREAM)
             p.setPen(QPen(EDGE, 1.5))
             p.drawPath(path)
         k = max(0.0, min(1.0, self.bar_k))
-        if k < 0.5:
-            p.setOpacity(1 - 2 * k)
-            self.paint_content(p)
-        elif self.bar_side:
-            p.setOpacity(2 * k - 1)
+        p.save()
+        p.setClipPath(path, Qt.IntersectClip)
+        preview = getattr(self, "_transition_card", None)
+        if k < 1 and preview is not None and not preview.isNull():
+            p.setOpacity(1 - k)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            size = preview.deviceIndependentSize()
+            target = QRectF(self.card.topLeft(), size)
+            target.moveCenter(self.card.center())
+            p.drawPixmap(target, preview, QRectF(preview.rect()))
+        if self.bar_side:
+            p.setOpacity(k)
             self._paint_bar(p)
+        p.restore()
         p.setOpacity(1.0)
         self._paint_grips(p)
 
@@ -5961,14 +6087,15 @@ class MusicPanel(Card):
             self._finish_resize()
 
     def _finish_resize(self):
-        self._compact_resize_surface()
-        self.follow_cat()
         if self.mode == "local" and self.list_h > 0:
             self.list_full = max(self.MIN_LIST, self.list_h)
-        self.free_pos = self.pos()
+        self._page_surface = True
+        self._rs_surface = self.geometry()
+        self.follow_cat()
+        self.free_pos = self._visible_player_geometry().topLeft()
         if self.cat is not None:
             self.cat.save_player_size(self.cw, self.list_full)
-            self.cat.save_player_pos(self.pos(), self.docked)
+            self.cat.save_player_pos(self.free_pos, self.docked)
 
     def _shuffle_all(self):
         click_sfx()
@@ -6654,6 +6781,7 @@ class MusicPanel(Card):
 
     def _paint_player(self, p):
         from PySide6.QtGui import QRadialGradient
+        p.setClipRect(self.card, Qt.IntersectClip)
         if self.mode == "services":
             return
         info = self._info()
@@ -11417,7 +11545,7 @@ class SettingsPanel(Card):
     def _resize_page(self, animate=False):
         name = self.page
         max_h = self._max_h()
-        h = min(max_h, 64 + self._content_h(name) + 18)
+        h = min(max_h, 64 + self._content_h(name) + (32 if skin.name() == "maslenitsa" else 18))
         an = self.__dict__.get("_h_anim")
         if an is not None:
             an.stop()
@@ -11442,9 +11570,13 @@ class SettingsPanel(Card):
     def _set_card_h(self, h):
         # Меняем контур внутри прозрачного окна: Windows не пересоздаёт поверхность на каждом кадре.
         top = self.height() - h - 24 - self.ARROW + 8
+        if self.cat is not None:
+            visible, self.arrow = place_above(self, self.cat, self.width(), int(h) + 24 + self.ARROW)
+            surface, _ = place_above(self, self.cat, self.width(), self.height())
+            top = visible.y() - surface.y() + 8
         self.card = QRectF(12, top, self.CW, h)
         c = self.card
-        self.scroll.setGeometry(int(c.x() + 22), int(c.y() + 62), int(c.width() - 36), int(c.height() - 72))
+        self.scroll.setGeometry(int(c.x() + 22), int(c.y() + 62), int(c.width() - 36), int(c.height() - (86 if skin.name() == "maslenitsa" else 72)))
         self.b_close.move(int(c.right() - 40), int(c.y() + 14))
         self.b_back.move(int(c.x() + 18), int(c.y() + 14))
         self.about_paw.move(int(c.x() + 39 - AboutPaw.S / 2), int(c.y() + 36 - AboutPaw.S / 2))
@@ -11576,7 +11708,7 @@ class SettingsPanel(Card):
         self.show_page(page)
         visible_height = int(self.card.height()) + 24 + self.ARROW
         pos, self.arrow = place_above(self, cat, self.width(), visible_height)
-        pos -= QPoint(0, self.height() - visible_height)
+        pos -= QPoint(0, int(self.card.top()) - 8)
         self._tail_snap(cat, pos)
         self.float_in(pos)
 

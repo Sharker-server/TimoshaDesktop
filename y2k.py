@@ -112,6 +112,7 @@ class Y2K:
         self.style = cat.eff_style() if hasattr(cat, "eff_style") else "normal"
         self.props = SETS[self.style]
         self.swap = None                       # (t0, from, to)
+        self.shirt = 1.0
         self.clear = False                     # 2.17 «Обо мне»: всё убрано под стол, стол пустой
         self.visor = 1.0 if self.style == "memory" else 0.0     # 2.19 T-Memory: визор на лбу
         self.robot = 0.0                       # 2.19 T-Memory: робот рядом, пока играет музыка
@@ -169,7 +170,7 @@ class Y2K:
 
     def folk_outfit(self):
         """Наряд: 'white' / 'red' или None — без наряда (и в других стилях)."""
-        if self.style != "maslenitsa" or self.clear:          # 3.2: «Обо мне» — наряд тоже снимает
+        if self.style != "maslenitsa" or self.shirt <= 0.001:
             return None
         o = getattr(self.cat, "maslenitsa_outfit", "white")
         return o if o in ("white", "red") else None
@@ -228,6 +229,8 @@ class Y2K:
         self.xhat += max(-dt / 0.35, min(dt / 0.7, x_want - self.xhat))
         if self.xhat <= 0.001 and kind != self.xkind:
             self.xkind = kind
+        shirt_target = 0.0 if self.clear else 1.0
+        self.shirt += max(-dt / 0.35, min(dt / 0.7, shirt_target - self.shirt))
         kind = self._folk_hat()
         m_want = 1.0 if (self._folk_hat_want(now) and kind == self.mkind) else 0.0
         self.mhat += max(-dt / 0.35, min(dt / 0.7, m_want - self.mhat))
@@ -495,7 +498,7 @@ class Y2K:
                 self._xtree(p, now, dy)
         outfit = self.folk_outfit()
         if outfit and "folkbalalaika" not in self.shown():
-            self._pix(p, "folk_tassels_" + outfit)        # кисти кушака висят перед столом
+            self._pix(p, "folk_tassels_" + outfit, alpha=sm(self.shirt))        # кисти кушака висят перед столом
         hl, hr, _ = self.hands(now)
         if follow_mouse:
             cat._left_arm(p, clicking)
@@ -949,7 +952,7 @@ class Y2K:
         """Косоворотка поверх тела: двигается вместе с ним (дыхание, смех)."""
         o = self.folk_outfit()
         if o:
-            self._pix(p, "folk_shirt_" + o, dy)
+            self._pix(p, "folk_shirt_" + o, dy, sm(self.shirt))
 
     def _maslenitsa_mouse(self):
         """Мышь ходит только по левой части коврика — справа на нём стоят блины."""

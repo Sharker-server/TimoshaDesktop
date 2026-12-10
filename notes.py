@@ -299,6 +299,7 @@ class NotesPanel(ui.Pinnable, Card):
     TOP = 116                          # где начинается список (от верха карточки)
     GAP = 8
     PAD = 12
+    TITLE_ROW = 32
     ITEM = 30                          # пункт в свёрнутой карточке
     D_ITEM = 32                        # пункт в раскрытой заметке
     PREVIEW = 2                        # строк текста в свёрнутой карточке
@@ -315,10 +316,6 @@ class NotesPanel(ui.Pinnable, Card):
         self.f_small = font(11)
         self.f_hint = font(12)
         self.f_item = font(14)
-        self.f_txt_done = QFont(self.f_txt)
-        self.f_txt_done.setStrikeOut(True)
-        self.f_item_done = QFont(self.f_item)
-        self.f_item_done.setStrikeOut(True)
         self.fm = QFontMetrics(self.f_txt)
         self.fmb = QFontMetrics(self.f_bold)
         self.fmi = QFontMetrics(self.f_item)
@@ -521,7 +518,7 @@ class NotesPanel(ui.Pinnable, Card):
         return wrap(n["text"], self.fm, self.text_w(), self.PREVIEW, "p") if n["text"].strip() else []
 
     def note_h(self, n):
-        h = self.PAD + 22
+        h = self.PAD + self.TITLE_ROW
         if n["items"] is None:
             h += len(self._preview(n)) * 18
         else:                                              # список — целиком в карточке, как в 2.26
@@ -647,6 +644,17 @@ class NotesPanel(ui.Pinnable, Card):
         lr = self.list_rect()
         return QRectF(lr.x() + 6, lr.y() + a["y"] - self.scroll, lr.width() - 12, a["h"])
 
+    def _draw_item(self, p, rect, item, font_, color):
+        p.setFont(font_)
+        p.setPen(ui.MUTED if item["done"] else color)
+        fm = p.fontMetrics()
+        text = fm.elidedText(item["t"], Qt.ElideRight, int(rect.width()))
+        baseline = rect.center().y() + (fm.ascent() - fm.descent()) / 2
+        p.drawText(QPointF(rect.x(), baseline), text)
+        if item["done"] and text.strip():
+            y = baseline + fm.tightBoundingRect(text).center().y()
+            p.drawLine(QPointF(rect.x(), y), QPointF(rect.x() + fm.horizontalAdvance(text), y))
+
     def zones(self, n, r):
         """Активные места свёрнутой карточки: кнопки справа сверху, галочки первых пунктов, палитра."""
         z = []
@@ -661,8 +669,8 @@ class NotesPanel(ui.Pinnable, Card):
                 z.insert(0, ("pick", QRectF(r.right() - 10 - cw + 6 + i * 24, r.y() + 38, 24, 24), i))
         if n["items"] is not None:
             tx = r.x() + self.PAD + 6
-            z.append(("ltitle", QRectF(tx, r.y() + self.PAD, self.text_w() - 90, 20), -1))
-            y = r.y() + self.PAD + 22
+            z.append(("ltitle", QRectF(tx, r.y() + self.PAD, self.text_w() - 90, self.TITLE_ROW - 2), -1))
+            y = r.y() + self.PAD + self.TITLE_ROW
             for i in range(len(n["items"])):
                 z.append(("check", QRectF(tx - 4, y, 24, self.ITEM), i))
                 z.append(("litem", QRectF(tx + 24, y, self.text_w() - 24, self.ITEM), i))
@@ -1041,7 +1049,7 @@ class NotesPanel(ui.Pinnable, Card):
         lr = self.list_rect()
         vis = zr.y() >= lr.y() - 2 and zr.bottom() <= lr.bottom() + 2      # вне видимой части — прячем, не выпирает
         self.ied.setVisible(vis)
-        self.ied.setGeometry(int(zr.x() - 6), int(zr.y() + 1), int(zr.width() + 6), int(zr.height() - 2))
+        self.ied.setGeometry(int(zr.x()), int(zr.y() + 1), int(zr.width()), int(zr.height() - 2))
 
     def _li_scroll_into_view(self):
         if not self.li:
@@ -1050,7 +1058,7 @@ class NotesPanel(ui.Pinnable, Card):
         if t is None:
             return
         n = self.store.get(self.li[1])
-        off = self.PAD + 22 + (self.li[2] * self.ITEM if self.li[0] == "item" else -22)
+        off = self.PAD + self.TITLE_ROW + (self.li[2] * self.ITEM if self.li[0] == "item" else -self.TITLE_ROW)
         y = t[0] + off
         lr = self.list_rect()
         if y - self.scroll_t < 4:
@@ -1570,8 +1578,8 @@ class NotesPanel(ui.Pinnable, Card):
             p.setFont(self.f_bold)
             p.setPen(ui.INK if (n["title"] or n["items"] is None) else T.hint)
             ttl = note_title(n) if n["items"] is None else (n["title"] or _tr("Список"))
-            p.drawText(QRectF(tx, y, room, 20), Qt.AlignVCenter, self.fmb.elidedText(ttl, Qt.ElideRight, int(room)))
-        y += 22
+            p.drawText(QRectF(tx, y, room, self.TITLE_ROW - 2), Qt.AlignVCenter, self.fmb.elidedText(ttl, Qt.ElideRight, int(room)))
+        y += self.TITLE_ROW
         if n["items"] is None:
             p.setFont(self.f_txt)
             p.setPen(ui.MUTED)
@@ -1589,12 +1597,8 @@ class NotesPanel(ui.Pinnable, Card):
                 if ed and ed[0] == "item" and ed[2] == i:          # этот пункт сейчас правится в поле
                     y += self.ITEM
                     continue
-                p.setFont(self.f_txt_done if it["done"] else self.f_txt)
-                col = QColor(ui.MUTED if it["done"] else ui.TEXT)
-                p.setPen(col)
                 tr_ = QRectF(tx + 24, y, tw - 24, self.ITEM)
-                txt = self.fm.elidedText(it["t"] or " ", Qt.ElideRight, int(tr_.width()))
-                p.drawText(tr_, Qt.AlignVCenter, txt)
+                self._draw_item(p, tr_, it, self.f_txt, ui.TEXT)
                 y += self.ITEM
             hot_add = hover and self.hover[1] == "ladd"                # «+ пункт» — добавить прямо здесь
             col = T.accent_d if hot_add else T.hint
@@ -1714,11 +1718,7 @@ class NotesPanel(ui.Pinnable, Card):
                     self._paint_check(p, QRectF(r.x() + 4, r.y() + 3, 18, 18), it["done"], u, st, self.d_hover == ("check", i))
                 elif zk == "item" and i != self.d_item:
                     it = n["items"][i]
-                    p.setFont(self.f_item_done if it["done"] else self.f_item)
-                    col = QColor(ui.MUTED if it["done"] else ui.INK)
-                    p.setPen(col)
-                    txt = self.fmi.elidedText(it["t"] or " ", Qt.ElideRight, int(r.width()))
-                    p.drawText(r, Qt.AlignVCenter, txt)
+                    self._draw_item(p, r, it, self.f_item, ui.INK)
                 elif zk == "x" and (self.d_hover is not None and self.d_hover[1] == i and self.d_hover[0] in ("item", "x", "check")):
                     draw_icon(p, "close", QRectF(r.center().x() - 7, r.center().y() - 7, 14, 14),
                               T.accent_d if self.d_hover == ("x", i) else T.hint, 2.1)

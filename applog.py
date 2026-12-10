@@ -68,8 +68,11 @@ def setup(app_name, version):
     log("=" * 12, app_name, version, "запуск", "=" * 12)
     global FLAG, PREV_CRASH
     try:
-        import platform
-        log("система:", platform.platform(), "| python", platform.python_version())
+        system = sys.platform
+        if system == "win32":
+            win = sys.getwindowsversion()
+            system = f"Windows {win.major}.{win.minor}.{win.build}"
+        log("система:", system, "| python", sys.version.split()[0])
     except Exception:
         pass
     try:
