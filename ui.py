@@ -4460,18 +4460,16 @@ class MusicPanel(Card):
         self.hide_at = time.time() + 20
         self._vol_read_at = 0.0
         self._sync_opts()
-        pos, self.arrow = place_above(self, cat, self.width(), self.height())
-        self._tail_snap(cat, pos)
         if self.bar_side:                           # челка у края — сразу на своём месте
             self._bar_open()
             self.timer.start(100)
             return
-        if self.free and not self.docked and not self.stick:           # отцепленный — на своём месте и без хвостика
-            pos = self._fit(self.free_pos) if self.free_pos is not None else pos
-            self.tail_k = 0.0
-            self._tail_goal = (self._tail_goal[0], 0.0, 0.0)
+        # Resolve the anchor in the final canvas, including transparent resize margins.
         self._prepare_page_surface()
-        pos -= self.card.topLeft().toPoint() - QPoint(12, 8)
+        pos, self.arrow = self._visible_home()
+        if self.free and not self.docked and not self.stick and self.free_pos is not None:
+            pos = self._fit(self.free_pos) - self.card.topLeft().toPoint() + QPoint(12, 8)
+        self._tail_snap(cat, pos)
         self.float_in(pos)
         self.timer.start(100)
 
@@ -5224,9 +5222,9 @@ class MusicPanel(Card):
                       max(area.top(), min(point.y(), area.bottom() + 1 - size.height())))
 
     def _fit(self, pt):
-        scr = QGuiApplication.screenAt(pt + QPoint(self.width() // 2, 20)) or QGuiApplication.primaryScreen()
-        area = scr.availableGeometry()
-        return self._fit_in_area(pt, self.size(), area)
+        size = self._visible_player_geometry().size()
+        scr = QGuiApplication.screenAt(pt + QPoint(size.width() // 2, 20)) or QGuiApplication.primaryScreen()
+        return self._fit_in_area(pt, size, scr.availableGeometry())
 
     def _tail_goal_for(self, cat, pos):
         x, k, dx = super()._tail_goal_for(cat, pos)
