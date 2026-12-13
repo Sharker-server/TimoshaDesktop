@@ -22,10 +22,10 @@ echo [1/3] Собираю TimoshaDesktop (с чатом)...
 if not exist "dist\TimoshaDesktop\TimoshaDesktop.exe" goto fail
 
 echo.
-echo [2/3] Собираю TimoshaDesktop-Lite (без чата)...
+echo [2/3] Собираю TimoshaDesktop-Lite (без чата и голосового ввода)...
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --noconsole --onedir ^
     --name TimoshaDesktop-Lite --icon "assets\icon.ico" --version-file "installer\version_lite.txt" ^
-    --add-data "assets;assets" --exclude-module chat --hidden-import pycaw.pycaw --hidden-import comtypes.client ^
+    --add-data "assets;assets" --exclude-module chat --exclude-module voice_input --hidden-import pycaw.pycaw --hidden-import comtypes.client ^
     timosha_lite.py
 if not exist "dist\TimoshaDesktop-Lite\TimoshaDesktop-Lite.exe" goto fail
 
@@ -57,7 +57,7 @@ if not defined ISCC goto no_iscc
 echo.
 echo Готово! В папке dist:
 echo   TimoshaDesktop-Setup.exe       — установщик полной версии (его и отдавай людям)
-echo   TimoshaDesktop-Lite-Setup.exe  — установщик без чата
+echo   TimoshaDesktop-Lite-Setup.exe  — установщик без чата и голосового ввода
 echo   папки TimoshaDesktop и TimoshaDesktop-Lite — то же самое без установки (exe внутри)
 copy /y "Как установить Тимошу.txt" "dist\" >nul 2>nul
 explorer dist

@@ -384,7 +384,7 @@ class Timosha(QWidget):
         self.clouds.picked.connect(self._cloud_picked)
         self.clouds.svc_mode = self.svc_btn            # 2.26.6: облачко «Музыка» или «Сервисы»
         self.xmas = xmas.Xmas(self)                    # 2.28: снег, сугроб и снежки Новогоднего стиля
-        self.search = SearchBar(lambda: self.engine)
+        self.search = SearchBar(lambda: self.engine, voice_enabled=chat_enabled)
         self.music = MusicPanel(self.media, self.local)
         self.music.cat = self
         self._init_appvol_guard()

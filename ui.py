@@ -14,12 +14,16 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLineEdit, QHBoxLayout, QV
                                QGraphicsOpacityEffect, QFileDialog)
 from PySide6.QtSvg import QSvgRenderer
 
-from audio import VoiceQuery
 import skin
 from skin import Reveal
 
 
 VOICE_LANG = ["ru-RU"]              # язык голосового ввода — из настроек («Общие»)
+
+
+def _voice_query():
+    from voice_input import VoiceQuery
+    return VoiceQuery(voice_lang)
 
 
 def voice_lang():
@@ -3069,9 +3073,10 @@ class ReminderPanel(Pinnable, Card):
         themed(self.edit, edit_css)
         self.edit.returnPressed.connect(self.create)
         self.edit.textEdited.connect(lambda _: self._update_button())
-        self.mic_btn = IconButton("mic", 32, self, bg=T.mic_bg, fg=T.mic_fg, icon_size=18, stroke=2.2)
-        self.mic_btn.setToolTip(_tr("Сказать голосом: «через 20 минут выключить чайник»"))
-        self.mic_btn.clicked.connect(self.toggle_voice)
+        if cat.chat_enabled:
+            self.mic_btn = IconButton("mic", 32, self, bg=T.mic_bg, fg=T.mic_fg, icon_size=18, stroke=2.2)
+            self.mic_btn.setToolTip(_tr("Сказать голосом: «через 20 минут выключить чайник»"))
+            self.mic_btn.clicked.connect(self.toggle_voice)
         self.seg = WideSeg((("clock", _tr("Через")), ("cal", _tr("Ко времени"))), 0, self)
         self.seg.changed.connect(self._mode)
         # «через»: барабаны часы : минуты и быстрые кнопки
@@ -3095,9 +3100,10 @@ class ReminderPanel(Pinnable, Card):
         self.go.clicked.connect(self.create)
         self.rows = []
         self._more, self._list_top = 0, 308
-        self.voice = VoiceQuery(voice_lang)
-        self.vtimer = QTimer(self)
-        self.vtimer.timeout.connect(self._voice_tick)
+        self.voice = _voice_query() if cat.chat_enabled else None
+        if self.voice is not None:
+            self.vtimer = QTimer(self)
+            self.vtimer.timeout.connect(self._voice_tick)
         self.tick = QTimer(self)
         self.tick.timeout.connect(self._refresh)
 
@@ -3302,8 +3308,9 @@ class ReminderPanel(Pinnable, Card):
         self.b_close.move(int(c.right() - 42), int(c.y() + 15))
         self.field = QRectF(c.x() + 18, c.y() + 62, c.width() - 36, 42)
         f = self.field
-        self.edit.setGeometry(int(f.x() + 16), int(f.y() + 6), int(f.width() - 64), 30)
-        self.mic_btn.move(int(f.right() - 37), int(f.y() + 5))
+        self.edit.setGeometry(int(f.x() + 16), int(f.y() + 6), int(f.width() - (64 if self.voice else 32)), 30)
+        if self.voice is not None:
+            self.mic_btn.move(int(f.right() - 37), int(f.y() + 5))
         self.seg.setGeometry(int(c.x() + 18), int(c.y() + 116), int(c.width() - 36), 38)
         in_mode = self.mode == 0
         for wdg in self.wi.values():
@@ -3364,8 +3371,9 @@ class ReminderPanel(Pinnable, Card):
 
     def hideEvent(self, e):
         super().hideEvent(e)
-        self.voice.cancel()
-        self.vtimer.stop()
+        if self.voice is not None:
+            self.voice.cancel()
+            self.vtimer.stop()
         self.tick.stop()
         self.picker.hide()
 
@@ -3421,6 +3429,8 @@ class ReminderPanel(Pinnable, Card):
 
     # ---------- голос ----------
     def toggle_voice(self):
+        if self.voice is None:
+            return
         st = self.voice.state
         if st == "listening":
             self.voice.stop()
@@ -3531,7 +3541,7 @@ class ReminderPanel(Pinnable, Card):
         else:
             p.setPen(T.hint)
             p.drawText(QRectF(c.x() + 18, y + 6, c.width() - 36, 18), Qt.AlignCenter,
-                       _tr("Можно и голосом: «через 20 минут выключить чайник»"))
+                       _tr("Можно и голосом: «через 20 минут выключить чайник»") if self.voice else _tr("Нет активных напоминаний"))
 
 
 # ===================================================================
@@ -3542,7 +3552,7 @@ class SearchBar(FloatWindow):
     ENGINES = {"yandex": "https://yandex.ru/search/?text={}",
                "google": "https://www.google.com/search?q={}"}
 
-    def __init__(self, get_engine):
+    def __init__(self, get_engine, *, voice_enabled=True):
         super().__init__(self.W, self.H)
         self.get_engine = get_engine
         self.p = 1.0
@@ -3558,14 +3568,16 @@ class SearchBar(FloatWindow):
         self.go_btn = IconButton("enter", 32, self, bg=PINK, fg=T.on_accent, hover_bg=PINK_D, icon_size=19,
                                  stroke=2.4)
         self.go_btn.clicked.connect(self.go)
-        self.mic_btn = IconButton("mic", 32, self, bg=T.mic_bg, fg=T.mic_fg, icon_size=18,
-                                  stroke=2.2)
-        self.mic_btn.setToolTip(_tr("Сказать запрос голосом"))
-        self.mic_btn.clicked.connect(self.toggle_voice)
+        if voice_enabled:
+            self.mic_btn = IconButton("mic", 32, self, bg=T.mic_bg, fg=T.mic_fg, icon_size=18,
+                                      stroke=2.2)
+            self.mic_btn.setToolTip(_tr("Сказать запрос голосом"))
+            self.mic_btn.clicked.connect(self.toggle_voice)
         self.edit.textEdited.connect(self._typed)
-        self.voice = VoiceQuery(voice_lang)
-        self.vtimer = QTimer(self)
-        self.vtimer.timeout.connect(self._voice_tick)
+        self.voice = _voice_query() if voice_enabled else None
+        if self.voice is not None:
+            self.vtimer = QTimer(self)
+            self.vtimer.timeout.connect(self._voice_tick)
         self.auto_go_at = 0.0
         self.status = ""
         self.anim = None
@@ -3621,16 +3633,20 @@ class SearchBar(FloatWindow):
 
     def _layout(self):
         f = self._field()
-        self.edit.setGeometry(int(f.x() + 44), int(f.y() + 6), max(10, int(f.width() - 128)), 30)
+        self.edit.setGeometry(int(f.x() + 44), int(f.y() + 6), max(10, int(f.width() - (128 if self.voice else 90))), 30)
         self.go_btn.move(int(f.right() - 37), int(f.y() + 5))
-        self.mic_btn.move(int(f.right() - 37 - 38), int(f.y() + 5))
+        if self.voice is not None:
+            self.mic_btn.move(int(f.right() - 37 - 38), int(f.y() + 5))
         op = max(0.0, (self.p - 0.55) / 0.45)
         self.fx.setOpacity(op)
         self.go_btn.setVisible(op > 0.05)
-        self.mic_btn.setVisible(op > 0.05)
+        if self.voice is not None:
+            self.mic_btn.setVisible(op > 0.05)
 
     # ---------- голосовой запрос ----------
     def toggle_voice(self):
+        if self.voice is None:
+            return
         st = self.voice.state
         if st == "listening":
             self.voice.stop()                     # второе нажатие — «я договорил»
@@ -3689,12 +3705,13 @@ class SearchBar(FloatWindow):
 
     def hideEvent(self, e):
         super().hideEvent(e)
-        self.voice.cancel()
-        self.vtimer.stop()
-        self.auto_go_at = 0.0
-        self.mic_btn.pulse = 0.0
-        self.mic_btn.active = False
-        self.mic_btn.icon = "mic"
+        if self.voice is not None:
+            self.voice.cancel()
+            self.vtimer.stop()
+            self.auto_go_at = 0.0
+            self.mic_btn.pulse = 0.0
+            self.mic_btn.active = False
+            self.mic_btn.icon = "mic"
 
     def go(self):
         q = self.edit.text().strip()
@@ -3725,7 +3742,8 @@ class SearchBar(FloatWindow):
             draw_icon(p, "search", QRectF(f.x() + 14, f.y() + 10, 22, 22), T.hint, 2.4)
             p.setFont(self.hint)
             p.setOpacity(1.0)
-            hint = self.status or _tr("Enter — открыть в браузере · микрофон — сказать голосом · Esc — закрыть")
+            hint = self.status or (_tr("Enter — открыть в браузере · микрофон — сказать голосом · Esc — закрыть")
+                                   if self.voice else _tr("Enter — открыть в браузере · Esc — закрыть"))
             hint = QFontMetrics(self.hint).elidedText(hint, Qt.ElideRight, self.W - 20)
             draw_label(p, QRectF(0, r.bottom() + 6, self.W, 18), hint, self.hint_dark, op)
 
@@ -4637,12 +4655,19 @@ class MusicPanel(Card):
         """Одна прозрачная поверхность для всех вкладок, включая раскрытый плейлист."""
         if (self._rs_surface is not None and not self._page_surface) or self.bar_side:
             return
-        height = int(max(self.BASE + max(self.list_full, self.list_h), self.card.height(),
+        height = int(max(self.BASE + self.MAX_LIST, self.card.height(),
                          72 + self.sview.need_h())) + 24 + self.ARROW
-        if self._page_surface and self.card.bottom() + 16 + self.ARROW >= height:
+        needed = max(self.BASE + self.list_full, 72 + self.sview.need_h()) + 8
+        if (self._page_surface and self.card.bottom() >= needed
+                and self.width() >= self.MAX_W + 24 and self.height() >= height):
             return
         visible = self._visible_player_geometry()
-        rect = self.geometry().united(QRect(visible.left(), visible.bottom() - height + 1, visible.width(), height))
+        # Keep the native backing store stable even when the user changes drag edges.
+        height = max(height, self.height())
+        width = max(self.width(), self.MAX_W + 24)
+        below = min(90, max(0, int(height - needed - 16 - self.ARROW)))
+        rect = QRect(visible.center().x() - (width - 1) // 2,
+                     visible.bottom() - height + 1 + below, width, height)
         self._page_surface = True
         if rect != self.geometry():
             self._reserve_resize_surface(rect)
@@ -4754,7 +4779,6 @@ class MusicPanel(Card):
         self.b_shuffle.move(int(c.x() + 50), int(by - 16))
         self.vol.setGeometry(int(c.right() - 18 - 118), int(by - 10), 118, 20)
         self.b_vol.move(int(c.right() - 18 - 118 - 38), int(by - 16))
-        self.eq.move(int(c.x() + 18), int(by - 12))
         if expanded:
             eq_left = self._bar_rect().left() if wide else c.x() + 18
             eq_top = max(self.b_play.geometry().bottom() + 14, int(c.y() + (234 if wide else 260)))
@@ -4765,6 +4789,7 @@ class MusicPanel(Card):
             self.eq.setFixedSize(int(c.right() - 18 - eq_left), eq_height)
             self.eq.move(int(eq_left), int(eq_top))
         else:
+            self.eq.move(int(c.x() + 18), int(by - 12))
             self.eq.setFixedSize(int(max(60, min(186, c.width() - 200))), 24)
         svc = self.mode == "services"
         for wdg in (self.b_prev, self.b_play, self.b_next, self.b_vol, self.vol):
@@ -4783,7 +4808,7 @@ class MusicPanel(Card):
         self.b_folder.setVisible(local and not self.is_tplay())     # у ТимошаPlay папку не выбирают
         self.b_repeat.setVisible(local)          # у браузера и Яндекс Музыки повтор/перемешать не работают
         self.b_shuffle.setVisible(local)
-        self.eq.setVisible(not local)
+        self.eq.setVisible(not local and (not wide or expanded))
         self.b_list.active = self.list_open
         self.b_list.update()
         lh = self.list_h - 34 if local else 0
@@ -4798,8 +4823,6 @@ class MusicPanel(Card):
         if self.ambient:                              # 2.24: в фоновом режиме плейлист не наезжает на название
             self.listw.hide()
             self.b_mix.hide()
-        if wide and not expanded:
-            self.eq.hide()
         if self.ambient and self.amb_k >= 0.999:      # в фоновом режиме кнопок нет
             for w in self._amb_kids():
                 w.hide()
@@ -5007,9 +5030,6 @@ class MusicPanel(Card):
                 area = self._area(start.center())
                 w = min(self.MAX_W, max(self.cw, area.width() - 24))
                 extra = min(90, max(0, area.height() - self.BASE - self.ARROW - 24))
-                size = QSize(int(w) + 24, self.BASE + extra + self.ARROW + 24)
-                end = QRect(self._cover_resize_pos(start, size, area), size)
-                self._reserve_resize_surface(start.united(end))
                 self._rs_goal = (w, extra, "cover", start)
                 self._rs_time = time.monotonic()
                 self._res_timer.start()
@@ -5235,6 +5255,10 @@ class MusicPanel(Card):
         area = self._area(cursor)
         offset = self.card.topLeft().toPoint() - QPoint(12, 8)
         size = self.card.size().toSize() + QSize(24, 24 + self.ARROW)
+        if self.bar_side and self.bar_kT == 0:
+            # During undock the drag anchor belongs to the destination card.
+            offset = QPoint()
+            size = self.bar_from.size()
         if self._edge_dock_enabled():
             tgt.setX(max(area.left() - 12, min(tgt.x() + offset.x(), area.right() + 13 - size.width())) - offset.x())
         else:
@@ -5263,8 +5287,7 @@ class MusicPanel(Card):
                 self._release_move()
         if self.bar_side:                        # ещё перетекаем из челки — цель двигает мышь
             if self._wdrag is None:
-                self.move_timer.stop()
-                self._finish_move()
+                self.move_timer.stop()  # finish once the card has its final coordinates
             return
         now = time.time()
         dt = min(0.033, max(0.001, now - self.__dict__.get("_mt", now - 0.016)))
@@ -5431,22 +5454,16 @@ class MusicPanel(Card):
         elif area is not None:
             pos = self._fit_in_area(QPoint(x, y), QSize(W, H), area)
             x, y = pos.x(), pos.y()
-        if self._rs_surface is None and (W != g0.width() or H != g0.height()):
-            sw = self.MAX_W + 24 if "l" in edges or "r" in edges else g0.width()
-            sh = int(self.BASE + self.MAX_LIST) + 24 + self.ARROW if "t" in edges or "b" in edges or self.mode == "system" else g0.height()
-            if self.mode == "services":
-                sh = max(sh, self._area().height())
-            sx = g0.x() + (g0.width() - sw if "l" in edges else 0)
-            sy = g0.y() + (g0.height() - sh if anchor_bottom else 0)
-            if area is not None:
-                sw, sh = min(sw, area.width()), min(sh, area.height())
-                pos = self._fit_in_area(QPoint(sx, sy), QSize(sw, sh), area)
-                sx, sy = pos.x(), pos.y()
-            reserve = QRect(sx, sy, sw, sh)
-            if self.geometry().contains(reserve):
-                self._rs_surface = self.geometry()
-            else:
-                self._reserve_resize_surface(reserve.united(g0))
+        # Only shift the transparent canvas if the new card would be clipped.
+        # Never lay out the previous card using the next frame's width.
+        sw, sh = max(self.width(), W), max(self.height(), H)
+        sx = min(x, max(self.x(), x + W - sw))
+        sy = min(y, max(self.y(), y + H - sh))
+        if sw != self.width() or sh != self.height():
+            self.setFixedSize(sw, sh)
+        if sx != self.x() or sy != self.y():
+            self.move(sx, sy)
+        self._rs_surface = self.geometry()
         self.card = QRectF(x - self.x() + 12, y - self.y() + 8, self.cw, h)
         self._relayout()
         self.update()
@@ -5584,6 +5601,11 @@ class MusicPanel(Card):
         a = self.bar_area or self._area()
         tl = QPoint(max(a.left(), min(tl.x(), a.right() - card.width())), max(a.top(), min(tl.y(), a.bottom() - card.height())))
         self.bar_from = QRect(tl, card.size())
+        # Allocate once for both endpoints. Keep this surface for subsequent resizes.
+        needed = max(self.BASE + self.MAX_LIST, 72 + self.sview.need_h()) + 24 + self.ARROW
+        page = QRect(tl.x(), self.bar_from.bottom() + 1 - int(needed),
+                     self.MAX_W + 24, int(needed))
+        self._exit_surface = page.united(g)
         self.bar_kT = 0.0
         if self.cat is not None:
             self.cat.save_player_bar(None, 0, self.bar_wT)
@@ -5694,12 +5716,23 @@ class MusicPanel(Card):
             for b, sz, ic in ((self.b_prev, 46, 22), (self.b_next, 46, 22), (self.b_play, 62, 26)):
                 b.set_size(sz, ic)
             self.eq.setFixedSize(186, 24)               # снова с подписью «Тимоша слушает с тобой»
-            self.free_pos = self.pos()
-            if self.cat is not None:
-                self.cat.save_player_pos(self.pos(), False)
-            self._apply_height()
+            self._page_surface = True
+            self._rs_surface = self.geometry()
+            self.free_pos = self._visible_player_geometry().topLeft()
+            self._relayout()
             self.tabs.show()
             self.b_close.show()
+            self._transition_card = None
+            if self._moving:
+                self._mpos = self._mtgt = QPointF(self.pos())
+                self._mvel = QPointF()
+                if self._wdrag is not None:
+                    self._wdrag += self.free_pos - self.pos()
+                else:
+                    self._finish_move()
+            elif self.cat is not None:
+                self.cat.save_player_pos(self.free_pos, False)
+            self.update()
         if calm and not (self.bar_side and self.isVisible()):
             self.bar_timer.stop()
 
@@ -5722,6 +5755,26 @@ class MusicPanel(Card):
                     max(60, int(lr(g0.width(), g1.width()))), max(60, int(lr(g0.height(), g1.height()))))
         self.card = QRectF(lr(in0.x(), in1.x()), lr(in0.y(), in1.y()), max(40.0, lr(in0.width(), in1.width())),
                            max(40.0, lr(in0.height(), in1.height())))
+        if self.bar_side and self.bar_kT == 0:
+            # Animate only the visible card. Keep enough space above it for the playlist.
+            surface = self._exit_surface
+            left = min(win.x(), max(surface.x(), win.x() + win.width() - surface.width()))
+            top = min(win.y(), max(surface.y(), win.y() + win.height() - surface.height()))
+            if k == 0:
+                top = min(top, win.y() + 8 + int(self.card.height())
+                          - int(max(self.BASE + self.list_full, 72 + self.sview.need_h())) - 8)
+            surface.moveTopLeft(QPoint(left, top))
+            self.card.translate(win.x() - left, win.y() - top)
+            if self.size() != surface.size():
+                self.setMinimumSize(0, 0)
+                self.setMaximumSize(16777215, 16777215)
+                self.setGeometry(surface)
+                self.setFixedSize(surface.size())
+            elif self.pos() != surface.topLeft():
+                self.move(surface.topLeft())
+            self._bar_children()
+            self.update()
+            return
         # Keep the native window fitted to the bar at both ends of the animation.
         if self.size() != win.size():
             self.setFixedSize(win.size())
@@ -5929,11 +5982,13 @@ class MusicPanel(Card):
             return super().paintEvent(e)
         p = begin_clear(self)
         path = self._shape_path()
-        for i, a in enumerate((22, 14, 8)):
+        k = max(0.0, min(1.0, self.bar_k))
+        direction = 1 - 2 * k if self.bar_side == "bottom" else 1
+        for i, a in enumerate((22, 14, 8, 4 * (1 - k))):
             p.setPen(Qt.NoPen)
             sh = QColor(T.shadow); sh.setAlpha(int(a * (2.2 if T.dark else 1)))
             p.setBrush(sh)
-            p.drawPath(path.translated(0, (2 + i * 2.5) * (1 if self.bar_side != "bottom" else -1)))
+            p.drawPath(path.translated(0, (2 + i * 2.5) * direction))
         if skin.styled():
             skin.TICK.watch_bg(self)
             p.setPen(Qt.NoPen)
@@ -5944,7 +5999,6 @@ class MusicPanel(Card):
             p.setBrush(CREAM)
             p.setPen(QPen(EDGE, 1.5))
             p.drawPath(path)
-        k = max(0.0, min(1.0, self.bar_k))
         p.save()
         p.setClipPath(path, Qt.IntersectClip)
         preview = getattr(self, "_transition_card", None)
@@ -5998,22 +6052,29 @@ class MusicPanel(Card):
             pill(g.center().x(), y, 64 + 40 * gk, th, (0.5 + 0.45 * gk) * (1 - self.bar_h))
 
     def _shape_path(self):
-        """Карточка (все углы 26) ↔ челка: у края экрана углы прямые, с внутренней стороны — мягкие 22."""
+        """Interpolate to the same rounded contour used by Card._paint_card."""
         k = max(0.0, min(1.0, self.bar_k)) if self.bar_side else 0.0
         c = self.card
-        x0, y0, W, H = c.x(), c.y(), c.width(), c.height()
-        a = 26 * (1 - k)                       # углы у края экрана
-        b = 26 + (22 - 26) * k                 # углы с внутренней стороны
+        radius = self._card_radius()
         path = QPainterPath()
+        if k == 0:
+            path.addRoundedRect(c, radius, radius)
+            return path
+        x0, y0, W, H = c.x(), c.y(), c.width(), c.height()
+        a = radius * (1 - k)
+        b = radius + (22 - radius) * k
+        # Qt quarter circle at the card end, original quadratic at the bar end.
+        control = 0.5522847498 * (1 - k) + (2 / 3) * k
+        da, db = a * (1 - control), b * (1 - control)
         path.moveTo(x0 + a, y0)
         path.lineTo(x0 + W - a, y0)
-        path.quadTo(x0 + W, y0, x0 + W, y0 + a)
+        path.cubicTo(x0 + W - da, y0, x0 + W, y0 + da, x0 + W, y0 + a)
         path.lineTo(x0 + W, y0 + H - b)
-        path.quadTo(x0 + W, y0 + H, x0 + W - b, y0 + H)
+        path.cubicTo(x0 + W, y0 + H - db, x0 + W - db, y0 + H, x0 + W - b, y0 + H)
         path.lineTo(x0 + b, y0 + H)
-        path.quadTo(x0, y0 + H, x0, y0 + H - b)
+        path.cubicTo(x0 + db, y0 + H, x0, y0 + H - db, x0, y0 + H - b)
         path.lineTo(x0, y0 + a)
-        path.quadTo(x0, y0, x0 + a, y0)
+        path.cubicTo(x0, y0 + da, x0 + da, y0, x0 + a, y0)
         path.closeSubpath()
         if self.bar_side == "bottom":              # снизу — прямые углы внизу
             from PySide6.QtGui import QTransform
@@ -8736,7 +8797,7 @@ class ChatPanel(Card):
                                    stroke=2.4)
         self.send_btn.move(int(f.right() - 37), int(f.y() + 5))
         self.send_btn.clicked.connect(self.send)
-        self.voice = VoiceQuery(voice_lang)
+        self.voice = _voice_query()
         self.vtimer = QTimer(self)
         self.vtimer.timeout.connect(self._voice_tick)
 
@@ -11022,10 +11083,11 @@ class SettingsPanel(Card):
         self.ui_lang.changed.connect(lambda i: cat.set_ui_lang(("ru", "en")[i]))
         v.addWidget(Row("Язык / Language", self.ui_lang,
                         hint=_tr("весь интерфейс и реплики Тимоши · Тимоша перезапустится")))
-        langs = ["ru-RU", "en-US"]
-        self.lang = Segmented([_tr("Русский"), "English"], langs.index(cat.voice_lang) if cat.voice_lang in langs else 0)
-        self.lang.changed.connect(lambda i: cat.set_voice_lang(langs[i]))
-        v.addWidget(Row(_tr("Язык голосового ввода"), self.lang))
+        if cat.chat_enabled:
+            langs = ["ru-RU", "en-US"]
+            self.lang = Segmented([_tr("Русский"), "English"], langs.index(cat.voice_lang) if cat.voice_lang in langs else 0)
+            self.lang.changed.connect(lambda i: cat.set_voice_lang(langs[i]))
+            v.addWidget(Row(_tr("Язык голосового ввода"), self.lang))
         self.click = Segmented([_tr("Сервисы") if cat.svc_btn else _tr("Плеер"), _tr("Облачка")], 1 if cat.click_swap else 0)
         self.click.changed.connect(lambda i: cat.set_option("click_swap", i == 1))
         v.addWidget(Row(_tr("Левый клик по Тимоше"), self.click, hint=_tr("правый клик — наоборот")))

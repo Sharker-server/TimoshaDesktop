@@ -2,6 +2,8 @@
 """Английский интерфейс Тимоши: русский текст → английский. Новую строку — просто допиши сюда."""
 
 EN = {
+    "Enter — открыть в браузере · Esc — закрыть": "Enter — open in browser · Esc — close",
+    "Нет активных напоминаний": "No active reminders",
     "Для распознавания речи нужен ключ Google Speech": "A Google Speech key is required for voice recognition",
     'нет библиотеки для микрофона': 'no microphone library',
     'Ничего не услышал — попробуй ещё раз': "Didn't hear anything — try again",
