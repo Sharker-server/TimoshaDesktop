@@ -46,6 +46,40 @@ def verify(folder, lite):
             raise RuntimeError(f"Повреждён ресурс {source}")
 
 
+def publish(payload, output):
+    # Stage on the destination volume so renames also work for projects on D:/F:.
+    pending = Path(tempfile.mkdtemp(dir=output, prefix=".pending-"))
+    previous = pending / "previous"
+    previous.mkdir()
+    installed = []
+    saved = []
+    try:
+        for src in payload.iterdir():
+            dest = output / src.name
+            if dest.is_dir() and not (dest / (dest.name + ".exe")).is_file():
+                raise FileExistsError(f"Проверьте содержимое папки {dest}")
+            shutil.move(src, pending / src.name)
+        for src in list(pending.iterdir()):
+            if src == previous:
+                continue
+            dest = output / src.name
+            if dest.exists():
+                dest.rename(previous / dest.name)
+                saved.append(dest)
+            src.rename(dest)
+            installed.append(dest)
+    except BaseException:
+        for dest in reversed(installed):
+            dest.rename(pending / dest.name)
+        for dest in saved:
+            (previous / dest.name).rename(dest)
+        raise
+    finally:
+        # Keep recovery files if rollback itself failed.
+        if not sys.exc_info()[0] or not any(previous.iterdir()):
+            shutil.rmtree(pending)
+
+
 def main():
     if sys.version_info < (3, 11) or sys.maxsize <= 2**32:
         raise SystemExit("Нужен 64-битный Python 3.11 или выше")
@@ -53,7 +87,7 @@ def main():
     run(sys.executable, TOOLS / "make_version.py")
     output = ROOT / "dist"
     output.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=ROOT, prefix="build-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="Timosha-build-") as tmp:
         stage = Path(tmp)
         payload = stage / "dist"
         sums = []
@@ -77,10 +111,9 @@ def main():
             sums.append(f"{sha(setup)}  {setup.name}\n")
         (payload / "SHA256SUMS.txt").write_text("".join(sums), encoding="ascii")
         shutil.copy2(ROOT / "Как установить Тимошу.txt", payload)
-        target = output / ("Timosha-" + stage.name)
-        payload.rename(target)
-    print("Готово!", target)
-    os.startfile(target)
+        publish(payload, output)
+    print("Готово!", output)
+    os.startfile(output)
 
 
 if __name__ == "__main__":
