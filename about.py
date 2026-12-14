@@ -1379,7 +1379,7 @@ class AskCloud(QWidget):
     picked = Signal(int)
     CLOUD_H, TAIL = 80, 30
 
-    def __init__(self, sfx):
+    def __init__(self, sfx=None):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
                          Qt.NoDropShadowWindowHint | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -1402,7 +1402,7 @@ class AskCloud(QWidget):
         bh = 40 if labels else 0
         for i, lab in enumerate(labels):
             b = PillButton(lab, "paw" if i == 0 and len(labels) > 1 else ("fwd" if len(labels) == 1 else "close"),
-                           parent=self, primary=(i == 0))
+                           parent=self, primary=(i == 0), click_sound=self.sfx is not None)
             b.setFixedHeight(38)
             b.clicked.connect(lambda i=i: self._pick(i))
             self.btns.append(b)
@@ -1442,7 +1442,8 @@ class AskCloud(QWidget):
         self.update()
 
     def _pick(self, i):
-        self.sfx.play("switch")
+        if self.sfx is not None:
+            self.sfx.play("switch")
         self.picked.emit(i)
 
     def fade_out(self, ms=260):

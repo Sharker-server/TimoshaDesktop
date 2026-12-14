@@ -38,7 +38,11 @@ VersionInfoProductName={#AppName}
 AppPublisher=Тимоша
 AppComments=Настольный помощник Тимоша
 DefaultDirName={autopf}\{#AppKey}
-DisableDirPage=yes
+DisableDirPage=no
+UsePreviousAppDir=yes
+AllowRootDirectory=no
+AllowUNCPath=no
+DirExistsWarning=no
 DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 DisableReadyPage=yes
@@ -183,7 +187,7 @@ begin
   Same := CompareVer(InstalledVer, '{#AppVersion}') = 0;
   ModePage := CreateInputOptionPage(wpWelcome, 'Тимоша уже установлен',
     'Сейчас стоит версия ' + InstalledVer + '. Что сделать?',
-    'Настройки, напоминалки и память Тимоши при обновлении и восстановлении остаются на месте.',
+    'Папка установки: ' + WizardDirValue + #13#10 + 'Для переноса удалите программу с сохранением настроек и установите заново.',
     True, False);
   if Same then begin
     ModePage.Add('Восстановить — переустановить, если что-то сломалось');
@@ -222,10 +226,64 @@ begin
   if (PageID = wpSelectDir) and (InstalledVer <> '') then Result := True;
 end;
 
+function GetFileAttributes(Path: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function CheckDestination(Dir: String): String;
+var Registered, Parent: String; F: TFindRec;
+begin
+  Dir := RemoveBackslashUnlessRoot(Dir);
+  Result := 'Укажите отдельную папку на локальном диске, например D:\Apps\{#AppKey}.';
+  if (Length(Dir) <= 3) or (Copy(Dir, 2, 2) <> ':\') then exit;
+  Parent := Dir;
+  while Length(Parent) > 3 do begin
+    if FileExists(Parent) then exit;
+    if DirExists(Parent) and ((GetFileAttributes(Parent) and $400) <> 0) then begin
+      Result := 'Путь содержит ссылку на другую папку. Выберите прямой путь.';
+      exit;
+    end;
+    Parent := ExtractFileDir(Parent);
+  end;
+  if InstalledVer <> '' then begin
+    Result := 'Обновление выполняется в прежней папке. Для переноса удалите программу с сохранением настроек и установите заново.';
+    if not RegQueryStringValue(HKLM, '{#UninstKey}', 'InstallLocation', Registered) or
+      (CompareText(Dir, RemoveBackslashUnlessRoot(Registered)) <> 0) then exit;
+  end else if DirExists(Dir) then begin
+    Result := 'Не удалось проверить содержимое папки. Выберите другую папку.';
+    if not FindFirst(AddBackslash(Dir) + '*', F) then exit;
+    try
+      repeat
+        if (F.Name <> '.') and (F.Name <> '..') then begin
+          Result := 'Эта папка уже занята. Выберите новую или пустую папку для {#AppName}.';
+          exit;
+        end;
+      until not FindNext(F);
+    finally
+      FindClose(F);
+    end;
+  end;
+  Result := '';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := CheckDestination(ExpandConstant('{app}'));
+  if Result <> '' then exit;
+  if not ClosePlayer then Result := 'Закройте Тимошу через трей и повторите установку.';
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
-var Uninst: String; Code: Integer;
+var Uninst, Reason: String; Code: Integer;
 begin
   Result := True;
+  if (CurPageID = wpSelectDir) and not WizardSilent() then begin
+    Reason := CheckDestination(WizardDirValue);
+    if Reason <> '' then begin
+      MsgBox(Reason, mbError, MB_OK);
+      Result := False;
+      exit;
+    end;
+  end;
   if (ModePage <> nil) and (CurPageID = ModePage.ID) and (ModePage.SelectedValueIndex = RemoveIdx) then begin
     { «Удалить»: запускаем удаление и сразу закрываемся сами — ничего не ждём, ничего не висит }
     Uninst := UninstallerOf(HKLM);
@@ -238,34 +296,6 @@ begin
   end;
 end;
 
-
-function GetFileAttributes(Path: String): LongWord;
-  external 'GetFileAttributesW@kernel32.dll stdcall';
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var Dir, Registered: String; F: TFindRec;
-begin
-  Dir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
-  Result := 'Установка разрешена только в отдельную папку {#AppKey} в Program Files.';
-  if CompareText(Dir, ExpandConstant('{autopf}\{#AppKey}')) <> 0 then exit;
-  if DirExists(Dir) and ((GetFileAttributes(Dir) and $400) <> 0) then exit;
-  if InstalledVer <> '' then begin
-    if not RegQueryStringValue(HKLM, '{#UninstKey}', 'InstallLocation', Registered) or
-      (CompareText(Dir, RemoveBackslashUnlessRoot(Registered)) <> 0) then exit;
-  end else if FindFirst(Dir + '\*', F) then begin
-    try
-      repeat
-        if (F.Name <> '.') and (F.Name <> '..') then begin
-          Result := 'Папка уже занята. Проверьте её содержимое перед установкой.';
-          exit;
-        end;
-      until not FindNext(F);
-    finally
-      FindClose(F);
-    end;
-  end;
-  Result := '';
-  if not ClosePlayer then Result := 'Закройте Тимошу через трей и повторите установку.';
-end;
 
 procedure BackupFile;
 var Dest, Backup, Parent: String;

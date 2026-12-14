@@ -1323,9 +1323,10 @@ class Segmented(Glowing, QWidget):
 class PillButton(QWidget):
     clicked = Signal()
 
-    def __init__(self, label, icon, danger=False, parent=None, primary=False):
+    def __init__(self, label, icon, danger=False, parent=None, primary=False, *, click_sound=True):
         super().__init__(parent)
         self.label, self.icon, self.danger, self.primary = label, icon, danger, primary
+        self.click_sound = click_sound
         self.dim = False
         self.setFixedHeight(40)
         self.hover = False
@@ -1347,7 +1348,8 @@ class PillButton(QWidget):
 
     def mouseReleaseEvent(self, e):
         if not self.dim and self.rect().contains(e.position().toPoint()):
-            click_sfx()
+            if self.click_sound:
+                click_sfx()
             self.clicked.emit()
 
     def paintEvent(self, _):
@@ -6860,7 +6862,7 @@ class MusicPanel(Card):
         style = skin.name()
         custom_cover = (self.mode == "system" and style in self.NOW_COVERS
                         and self.cat is not None and self.cat.settings.contains(f"player_cover/{style}"))
-        if self.tplay is not None and self._src() is self.tplay and not custom_cover:
+        if self.mode == "local" and self.is_tplay():
             if info.get("playing"):
                 self._spin = (self._spin + (now - self._spin_t) * 72.0) % 360
             self._spin_t = now
@@ -10097,11 +10099,12 @@ def style_page(panel, v):
         c.clicked.connect(lambda name: (cat.set_style(name), panel._style_sync()))
         grid.addWidget(c, i // 2, i % 2)
         panel.style_cards[st] = c
+    # Parent each control before setVisible can create a top-level window.
+    v.addLayout(grid)
     panel.style_cards["newyear"].setVisible(cat.xmas_show)      # 2.28: появляется, когда включён «Новогодний стиль»
     panel.style_cards["maslenitsa"].setVisible(cat.maslenitsa_show)
     if not cat.xmas_show:
         grid.addWidget(panel.style_cards["maslenitsa"], 2, 1)
-    v.addLayout(grid)
     v.addSpacing(8)
     bgs = ["full", "calm", "off"]
     panel.style_bg = Segmented([_tr("Полный"), _tr("Спокойный"), _tr("Выкл")],
@@ -10172,8 +10175,8 @@ def maslenitsa_block(panel, v):
         toggle.toggled.connect(lambda on, attr=key: cat.set_option(attr, on))
         rows.append(Row(_tr(label), toggle, hint=_tr(hint)))
     for row in rows:
-        row.setVisible(cat.maslenitsa_show)
         v.addWidget(row)
+        row.setVisible(cat.maslenitsa_show)
 
     def toggle_style(on):
         cat.set_maslenitsa_show(on)

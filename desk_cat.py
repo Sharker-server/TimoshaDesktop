@@ -924,9 +924,9 @@ class Timosha(QWidget):
         self.tp_offered = True
         self._save()
         try:
-            from about import AskCloud, Sfx
+            from about import AskCloud
             if self.__dict__.get("tp_ask") is None:
-                self.tp_ask = AskCloud(Sfx(self))
+                self.tp_ask = AskCloud()
                 self.tp_ask.picked.connect(self._tp_answer)
             self._tp_stage = "offer"
             self.play_meow(force=True)
