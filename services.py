@@ -198,6 +198,29 @@ def dump(items):
 
 def image_dir():
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    d = os.path.join(base, "TimoshaDesktop", "services")
+    d = os.path.join(base, os.environ.get("TIMOSHA_APP", "TimoshaDesktop"), "service-icons")
     os.makedirs(d, exist_ok=True)
     return d
+
+def migrate_icons(items):
+    """Keep the former shared originals available to either edition."""
+    import shutil
+    legacy = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                          "TimoshaDesktop", "services")
+    changed = False
+    for item in items:
+        src = item.get("image")
+        if not isinstance(src, str) or not src.lower().endswith(".png"):
+            continue
+        if os.path.normcase(os.path.dirname(os.path.abspath(src))) != os.path.normcase(legacy):
+            continue
+        try:
+            dest = os.path.join(image_dir(), os.path.basename(src))
+            if not os.path.exists(dest):
+                with open(src, "rb") as f, open(dest, "xb") as out:
+                    shutil.copyfileobj(f, out)
+            item["image"] = dest
+            changed = True
+        except OSError:
+            continue
+    return changed

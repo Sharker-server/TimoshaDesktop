@@ -33,6 +33,9 @@ TPL = """VSVersionInfo(
 def main():
     src = open(os.path.join(ROOT, "desk_cat.py"), encoding="utf-8").read()
     dot = re.search(r'^VERSION\s*=\s*"([\d.]+)"', src, re.M).group(1)
+    iss = open(os.path.join(HERE, "timosha.iss"), encoding="utf-8-sig").read()
+    if not re.search(r'^#define AppVersion "' + re.escape(dot) + r'"\s*$', iss, re.M):
+        raise SystemExit("Версия installer/timosha.iss отличается от desk_cat.py")
     nums = [int(x) for x in dot.split(".")][:4]
     nums += [0] * (4 - len(nums))
     v = ", ".join(map(str, nums))

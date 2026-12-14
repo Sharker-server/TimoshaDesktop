@@ -414,6 +414,8 @@ class Timosha(QWidget):
         self._tp_pm = (None, None)
         self.music.folder_changed.connect(lambda d: self.set_option("music_folder", d))
         self.services = S.load(self.settings.value("services", "") or "")
+        if S.migrate_icons(self.services):
+            self.settings.setValue("services", S.dump(self.services))
         if not _flag(self.settings.value("tp_seeded"), False):     # 2.22: ТимошаPlay в сервисах по умолчанию (один раз)
             if not any(s.get("key") == "tplay" for s in self.services):
                 self.services.insert(0, S.tplay_service())
@@ -1241,7 +1243,7 @@ class Timosha(QWidget):
 
     def remove_service(self, sid):
         for s in self.services:
-            if s["id"] == sid and s.get("image", "").startswith(S.image_dir()):
+            if s["id"] == sid and os.path.dirname(os.path.abspath(s.get("image") or ".")) == S.image_dir():
                 try:
                     os.remove(s["image"])
                 except OSError:
@@ -3038,6 +3040,16 @@ def main(chat=True):
     app.setQuitOnLastWindowClosed(False)
     cat = Timosha(chat_enabled=chat)
     cat.make_tray()
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        # Only the installed path targeted by Setup receives WM_CLOSE.
+        class SetupWindow(QWidget):
+            def closeEvent(self, event):
+                event.ignore()
+                cat.quit_app()
+
+        setup_window = SetupWindow()
+        setup_window.setWindowTitle("Timosha.Setup." + os.path.abspath(sys.executable))
+        setup_window.winId()
 
     def on_knock():
         conn = server.nextPendingConnection()

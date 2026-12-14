@@ -1,16 +1,9 @@
 ﻿; Установщик Тимоши (Inno Setup 6). Собирается из «Собрать TimoshaDesktop.bat».
 ; Полная версия:  ISCC timosha.iss        Lite:  ISCC /DLITE timosha.iss
 ;
-; 2.4:
-;  • ставится в Program Files (нужны права администратора, Windows спросит один раз);
-;  • программа лежит папкой (PyInstaller onedir) — так быстрее запускается и реже пугает антивирусы;
-;  • если Тимоша уже стоит — экран «Обновить / Восстановить / Удалить»;
-;    если стоит более новая версия — предупреждаем;
-;  • перед копированием закрываем запущенного Тимошу;
-;  • старую установку «только для меня» (2.3 и раньше, в AppData\Local\Programs) убираем сами,
-;    настройки и автозапуск при этом сохраняются;
-;  • при удалении спрашиваем, стереть ли настройки, напоминалки и память.
-; Настройки и память всегда живут у пользователя: реестр HKCU\Software\<AppKey> и папка %APPDATA%\<AppKey>.
+#ifndef Payload
+  #define Payload "..\dist"
+#endif
 #define AppVersion "3.2"
 #ifdef LITE
   #define AppName "Timosha Desktop Lite"
@@ -45,12 +38,13 @@ VersionInfoProductName={#AppName}
 AppPublisher=Тимоша
 AppComments=Настольный помощник Тимоша
 DefaultDirName={autopf}\{#AppKey}
-DisableDirPage=auto
+DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 DisableReadyPage=yes
 PrivilegesRequired=admin
-UsedUserAreasWarning=no
+UninstallLogMode=overwrite
+AllowCancelDuringInstall=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
@@ -63,7 +57,8 @@ WizardImageFile=wizard100.bmp,wizard200.bmp
 WizardSmallImageFile=small100.bmp,small200.bmp
 Compression=lzma2/ultra
 SolidCompression=yes
-CloseApplications=force
+DiskSpanning=no
+CloseApplications=yes
 RestartApplications=no
 MinVersion=10.0
 ShowLanguageDialog=no
@@ -80,41 +75,24 @@ ru.FinishedLabelNoIcons=[name] установлен на компьютер.
 Name: "desktopicon"; Description: "Создать значок на рабочем столе"; GroupDescription: "Дополнительно:"
 Name: "autostart"; Description: "Запускать вместе с Windows"; GroupDescription: "Дополнительно:"; Flags: unchecked
 
-[InstallDelete]
-; старые файлы прошлой сборки, чтобы не смешались с новыми
-Type: filesandordirs; Name: "{app}\_internal"
-; 2.26.6: имя стало с пробелом («Timosha Desktop») — убираем старые ярлыки без пробела
-Type: files; Name: "{autoprograms}\{#OldName}.lnk"
-Type: files; Name: "{autodesktop}\{#OldName}.lnk"
-
 [Files]
-Source: "..\dist\{#AppKey}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Payload}\{#AppKey}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; BeforeInstall: BackupFile
 
 [Icons]
 ; 2.26.6: AppUserModelID совпадает с тем, что ставит программа, — уведомления подписаны «Timosha Desktop» с иконкой
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#ExeName}"; AppUserModelID: "{#AppKey}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#ExeName}"; AppUserModelID: "{#AppKey}"; Tasks: desktopicon
 
-[Registry]
-Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#AppKey}"; ValueData: """{app}\{#ExeName}"""; Tasks: autostart
-
 [Run]
 Filename: "{app}\{#ExeName}"; Description: "Запустить Тимошу"; Flags: nowait postinstall skipifsilent runasoriginaluser
-
-[UninstallRun]
-Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#ExeName} /F"; Flags: runhidden; RunOnceId: "StopTimosha"
-
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}\_internal"
-Type: dirifempty; Name: "{app}"
 
 [Code]
 var
   ModePage: TInputOptionWizardPage;
   InstalledVer: String;        { версия, которая уже стоит (в Program Files) }
-  OldUserUninst: String;       { старая установка «для меня» (2.3 и раньше) }
-  OldRunValue: String;
-  HadAutostart: Boolean;
+  Backups: TStringList;
+  TasksReady: Boolean;
+  Committed, HadAutostart: Boolean;
   DeleteData: Boolean;
   RemoveIdx: Integer;
   Quitting: Boolean;
@@ -151,11 +129,32 @@ begin
     Result := '';
 end;
 
-procedure StopTimosha;
+
+function ClosePlayer: Boolean;
+var W: HWND; I: Integer; Title: String;
+begin
+  Title := 'Timosha.Setup.' + ExpandConstant('{app}\{#ExeName}');
+  W := FindWindowByWindowName(Title);
+  if W <> 0 then begin
+    PostMessage(W, $0010, 0, 0);
+    for I := 1 to 120 do begin
+      Sleep(100);
+      if FindWindowByWindowName(Title) = 0 then break;
+    end;
+  end;
+  Result := FindWindowByWindowName(Title) = 0;
+end;
+
+function UserRun(Args: String): Boolean;
 var Code: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#ExeName} /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Sleep(400);
+  Result := ExecAsOriginalUser(ExpandConstant('{sys}\reg.exe'), Args, '',
+    SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function RunEnabled: Boolean;
+begin
+  Result := UserRun('query "HKCU\{#RunKey}" /v "{#AppKey}"');
 end;
 
 function InitializeSetup(): Boolean;
@@ -164,9 +163,8 @@ begin
   Result := True;
   InstalledVer := '';
   RegQueryStringValue(HKLM, '{#UninstKey}', 'DisplayVersion', InstalledVer);
-  OldUserUninst := UninstallerOf(HKCU);
-  HadAutostart := RegQueryStringValue(HKCU, '{#RunKey}', '{#AppKey}', OldRunValue);
-  if (InstalledVer <> '') and (CompareVer(InstalledVer, '{#AppVersion}') > 0) and not WizardSilent() then begin
+  if (InstalledVer <> '') and (CompareVer(InstalledVer, '{#AppVersion}') > 0) then begin
+    if WizardSilent() then begin Result := False; exit; end;
     Ans := MsgBox('На компьютере уже стоит более новый Тимоша — версия ' + InstalledVer + '.' + #13#10 +
                   'Этот установщик — версии {#AppVersion}.' + #13#10#13#10 +
                   'Всё равно продолжить? Настройки и память не пропадут.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2);
@@ -177,6 +175,10 @@ end;
 procedure InitializeWizard();
 var Same: Boolean;
 begin
+  Backups := TStringList.Create;
+  HadAutostart := RunEnabled;
+  if RegKeyExists(HKCU, '{#UninstKey}') and not WizardSilent() then
+    MsgBox('Обнаружена старая установка для одного пользователя. После проверки новой версии удалите старую через параметры Windows, сохранив данные.', mbInformation, MB_OK);
   if InstalledVer = '' then exit;
   Same := CompareVer(InstalledVer, '{#AppVersion}') = 0;
   ModePage := CreateInputOptionPage(wpWelcome, 'Тимоша уже установлен',
@@ -191,11 +193,21 @@ begin
       ModePage.Add('Обновить до версии {#AppVersion}')
     else
       ModePage.Add('Поставить версию {#AppVersion} вместо более новой ' + InstalledVer);
-    ModePage.Add('Восстановить — переустановить начисто');
-    RemoveIdx := 2;
+    RemoveIdx := 1;
   end;
   ModePage.Add('Удалить Тимошу с компьютера');
   ModePage.SelectedValueIndex := 0;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpSelectTasks) and not TasksReady then begin
+    TasksReady := True;
+    if (ExpandConstant('{param:TASKS|}') = '') and (ExpandConstant('{param:MERGETASKS|}') = '') then begin
+      if HadAutostart then WizardSelectTasks('autostart')
+      else WizardSelectTasks('!autostart');
+    end;
+  end;
 end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
@@ -210,8 +222,6 @@ begin
   if (PageID = wpSelectDir) and (InstalledVer <> '') then Result := True;
 end;
 
-procedure ExitProcess(uExitCode: UINT); external 'ExitProcess@kernel32.dll stdcall';
-
 function NextButtonClick(CurPageID: Integer): Boolean;
 var Uninst: String; Code: Integer;
 begin
@@ -219,67 +229,130 @@ begin
   if (ModePage <> nil) and (CurPageID = ModePage.ID) and (ModePage.SelectedValueIndex = RemoveIdx) then begin
     { «Удалить»: запускаем удаление и сразу закрываемся сами — ничего не ждём, ничего не висит }
     Uninst := UninstallerOf(HKLM);
-    if Uninst <> '' then
-      ShellExec('open', Uninst, '', '', SW_SHOW, ewNoWait, Code);
-    Quitting := True;
-    ExitProcess(0);
+    if (Uninst <> '') and FileExists(Uninst) and
+       ShellExec('open', Uninst, '', '', SW_SHOW, ewNoWait, Code) then begin
+      Quitting := True;
+      WizardForm.Close;
+    end else MsgBox('Не удалось запустить удаление.', mbError, MB_OK);
     Result := False;
   end;
 end;
 
+
+function GetFileAttributes(Path: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var Code: Integer;
+var Dir, Registered: String; F: TFindRec;
 begin
-  Result := '';
-  StopTimosha;
-  { старая установка «только для меня»: удаляем тихо, настройки она не трогает }
-  if OldUserUninst <> '' then begin
-    if FileExists(OldUserUninst) then
-      Exec(OldUserUninst, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
-    RegDeleteKeyIncludingSubkeys(HKCU, '{#UninstKey}');
+  Dir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Result := 'Установка разрешена только в отдельную папку {#AppKey} в Program Files.';
+  if CompareText(Dir, ExpandConstant('{autopf}\{#AppKey}')) <> 0 then exit;
+  if DirExists(Dir) and ((GetFileAttributes(Dir) and $400) <> 0) then exit;
+  if InstalledVer <> '' then begin
+    if not RegQueryStringValue(HKLM, '{#UninstKey}', 'InstallLocation', Registered) or
+      (CompareText(Dir, RemoveBackslashUnlessRoot(Registered)) <> 0) then exit;
+  end else if FindFirst(Dir + '\*', F) then begin
+    try
+      repeat
+        if (F.Name <> '.') and (F.Name <> '..') then begin
+          Result := 'Папка уже занята. Проверьте её содержимое перед установкой.';
+          exit;
+        end;
+      until not FindNext(F);
+    finally
+      FindClose(F);
+    end;
   end;
+  Result := '';
+  if not ClosePlayer then Result := 'Закройте Тимошу через трей и повторите установку.';
+end;
+
+procedure BackupFile;
+var Dest, Backup, Parent: String;
+begin
+  Dest := ExpandConstant(CurrentFilename);
+  Parent := Dest;
+  while Length(Parent) >= Length(ExpandConstant('{app}')) do begin
+    if (FileExists(Parent) or DirExists(Parent)) and ((GetFileAttributes(Parent) and $400) <> 0) then
+      RaiseException('Нельзя обновлять файлы по ссылке ' + Parent);
+    Parent := ExtractFileDir(Parent);
+  end;
+  if not FileExists(Dest) then exit;
+  Backup := ExpandConstant('{tmp}\previous-') + IntToStr(Backups.Count);
+  if not CopyFile(Dest, Backup, True) then
+    RaiseException('Не удалось сохранить прежнюю версию файла ' + Dest);
+  Backups.Add(Dest);
+end;
+
+procedure DeinitializeSetup();
+var I: Integer; Backup, Dest: String;
+begin
+  if Backups = nil then exit;
+  if not Committed then
+    for I := Backups.Count - 1 downto 0 do begin
+      Dest := Backups[I];
+      Backup := ExpandConstant('{tmp}\previous-') + IntToStr(I);
+      if not ForceDirectories(ExtractFileDir(Dest)) or not CopyFile(Backup, Dest, False) then
+        SuppressibleMsgBox('Не удалось восстановить ' + Dest + '. Повторите установку.', mbError, MB_OK, IDOK);
+    end;
+  Backups.Free;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
-var Code: Integer;
+var Code: Integer; Ok, Enabled: Boolean;
 begin
-  if CurStep = ssPostInstall then begin
-    { обновили иконку — просим Windows забыть старый значок ярлыка }
-    Exec(ExpandConstant('{sys}\ie4uinit.exe'), '-show', '', SW_HIDE, ewNoWait, Code);
-    { автозапуск был включён (самим Тимошей или старым установщиком) — ведём его на новое место }
-    if HadAutostart or WizardIsTaskSelected('autostart') then
-      RegWriteStringValue(HKCU, '{#RunKey}', '{#AppKey}', '"' + ExpandConstant('{app}\{#ExeName}') + '"');
-  end;
+  if CurStep <> ssPostInstall then exit;
+  Committed := True;
+  Enabled := WizardIsTaskSelected('autostart');
+  if WizardSilent() and (ExpandConstant('{param:TASKS|}') = '') and
+     (ExpandConstant('{param:MERGETASKS|}') = '') then Enabled := HadAutostart;
+  Ok := True;
+  if Enabled then
+    Ok := UserRun('add "HKCU\{#RunKey}" /v "{#AppKey}" /t REG_SZ /d "\"' +
+      ExpandConstant('{app}\{#ExeName}') + '\"" /f')
+  else if HadAutostart then
+    Ok := UserRun('delete "HKCU\{#RunKey}" /v "{#AppKey}" /f');
+  if not Ok or (Enabled <> RunEnabled) then
+    SuppressibleMsgBox('Проверьте автозапуск в общих настройках Тимоши.', mbInformation, MB_OK, IDOK);
+  Exec(ExpandConstant('{sys}\ie4uinit.exe'), '-show', '', SW_HIDE, ewNoWait, Code);
 end;
 
-{ ---------- удаление ---------- }
 function InitializeUninstall(): Boolean;
 begin
-  Result := True;
+  Result := ClosePlayer;
+  if not Result then begin
+    SuppressibleMsgBox('Закройте Тимошу через трей и повторите удаление.', mbError, MB_OK, IDOK);
+    exit;
+  end;
   DeleteData := False;
   if not UninstallSilent() then
-    { понятный выбор с подписанными кнопками; по умолчанию — сохранить }
-    DeleteData := TaskDialogMsgBox('Что сделать с настройками Тимоши?',
-                    'Настройки, стиль, напоминалки, память о тебе и ключик для чата.' + #13#10#13#10 +
-                    'Если сохранить — после новой установки Тимоша всё вспомнит.',
-                    mbConfirmation, MB_YESNO, ['Сохранить настройки', 'Удалить всё'], 0) = IDNO;
+    DeleteData := TaskDialogMsgBox('Что сделать с данными {#AppName}?',
+      'Настройки, заметки и напоминания профиля ' + GetUserNameString + '.' + #13#10 +
+      'Пользовательские картинки и музыка сохранятся.',
+      mbConfirmation, MB_YESNO, ['Сохранить настройки', 'Удалить данные'], 0) = IDNO;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var D, LogName: String;
 begin
-  if CurUninstallStep = usPostUninstall then begin
-    { автозапуск мог включить и сам Тимоша в настройках — убираем его в любом случае }
-    RegDeleteValue(HKEY_CURRENT_USER, '{#RunKey}', '{#AppKey}');
-    if DeleteData then begin
-      RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\{#AppKey}');
-#ifdef LITE
-      DeleteFile(ExpandConstant('{userappdata}\TimoshaDesktop-Lite\notes.json'));
-      { папку с памятью и журналом Lite делит с полной версией — трогаем, только если полной нет }
-      if not RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5B1F9D27-3C84-4E6A-A1D5-7F20C9E4B813}_is1') then
-        DelTree(ExpandConstant('{userappdata}\TimoshaDesktop'), True, True, True);
-#else
-      DelTree(ExpandConstant('{userappdata}\TimoshaDesktop'), True, True, True);
-#endif
-    end;
+  if CurUninstallStep <> usPostUninstall then exit;
+  RegDeleteValue(HKCU, '{#RunKey}', '{#AppKey}');
+  if not DeleteData then exit;
+  if (GetFileAttributes(ExpandConstant('{userappdata}\{#AppKey}')) and $400) <> 0 then begin
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\{#AppKey}');
+    exit;
   end;
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\{#AppKey}');
+  D := ExpandConstant('{userappdata}\{#AppKey}\');
+  DeleteFile(D + 'notes.json');
+#ifdef LITE
+  LogName := 'timosha-lite.log';
+  DeleteFile(D + 'running-lite.flag');
+#else
+  LogName := 'timosha.log';
+  DeleteFile(D + 'running.flag');
+  DeleteFile(D + 'russian_trusted_root_ca.pem');
+#endif
+  DeleteFile(D + LogName);
+  DeleteFile(D + LogName + '.old');
 end;

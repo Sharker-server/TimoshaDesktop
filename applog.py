@@ -14,7 +14,7 @@ _qt_seen = {}
 
 def log_dir():
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    d = os.path.join(base, "TimoshaDesktop")
+    d = os.path.join(base, os.environ.get("TIMOSHA_APP", "TimoshaDesktop"))
     os.makedirs(d, exist_ok=True)
     return d
 
